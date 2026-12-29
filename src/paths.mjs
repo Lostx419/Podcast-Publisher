@@ -17,7 +17,7 @@ export function defaultDataDir() {
 
 export function ensureDataDirs(dataDir) {
   const root = path.resolve(dataDir);
-  for (const name of ['', 'episodes', 'state', 'logs', 'support', 'browser-profile']) {
+  for (const name of ['', 'episodes', 'state', 'logs', 'support', 'browser-profile', 'credentials']) {
     fs.mkdirSync(path.join(root, name), { recursive: true });
   }
   return root;

@@ -10,6 +10,7 @@ episodes/
 state/
 logs/
 support/
+credentials/
 browser-profile/
 browser-session.json
 show.json

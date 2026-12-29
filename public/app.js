@@ -259,7 +259,7 @@ function renderHome() {
         </div>
         <button class="button primary large" id="hero-new-button">新建一期</button>
       </div>
-      ${needsSetup ? `<div class="issue warning"><span class="issue-level">首次使用</span><div><strong>先填写节目和平台信息</strong><div>小宇宙需要节目管理链接，喜马拉雅和网易云建议填写目标节目/专辑名称。登录在专用浏览器窗口完成一次即可。</div><div class="button-row" style="margin-top:10px"><button class="button" id="hero-settings-button">打开设置</button><button class="button ghost" id="hero-diagnostics-button">检查浏览器与登录</button></div></div></div>` : ''}
+      ${needsSetup ? `<div class="issue warning"><span class="issue-level">首次使用</span><div><strong>先填写节目和平台信息</strong><div>小宇宙填写节目管理链接，喜马拉雅和网易云填写目标名称，YouTube 配置 OAuth；其余平台登录在专用浏览器完成一次即可。</div><div class="button-row" style="margin-top:10px"><button class="button" id="hero-settings-button">打开设置</button><button class="button ghost" id="hero-diagnostics-button">检查浏览器与授权</button></div></div></div>` : ''}
     </section>
     <section style="margin-top:20px">
       <div class="section-title"><h2>节目列表</h2><span class="muted small-text">共 ${episodes.length} 期</span></div>
@@ -293,6 +293,95 @@ function openView(view) {
   else renderHome();
 }
 
+function youtubeCallbackUri() {
+  return `${window.location.origin}/api/youtube/oauth/callback`;
+}
+
+function youtubeAuthPill(auth, id = 'youtube-auth-status') {
+  let text = '未配置 OAuth';
+  let cls = 'muted';
+  if (auth?.configured && auth.authorized) {
+    text = '已授权';
+    cls = 'ok';
+  } else if (auth?.configured && auth.can_refresh) {
+    text = '待续期';
+    cls = 'warn';
+  } else if (auth?.configured) {
+    text = '需要授权';
+    cls = 'warn';
+  }
+  return `<span id="${escapeHtml(id)}" class="pill ${cls}" title="${escapeHtml(auth?.message || '')}">${escapeHtml(text)}</span>`;
+}
+
+function collectSettingsPayload(form) {
+  const value = (name) => String(form.get(name) || '').trim();
+  const target = value('xz_target');
+  const idMatch = target.match(/\/podcast\/([^/?#]+)/i);
+  const currentYoutube = state.bootstrap.show?.platforms?.youtube || {};
+  const payload = {
+    name: value('show_name') || '我的播客',
+    defaults: {
+      publish_mode: form.get('default_publish_mode'),
+      privacy: form.get('default_privacy'),
+    },
+    platforms: {
+      xiaoyuzhou: {
+        enabled: form.has('xz_enabled'), show_url: target,
+        podcast_id: idMatch ? idMatch[1] : (/^[A-Za-z0-9_-]{8,}$/.test(target) ? target : ''),
+        podcast_name: value('xz_name'),
+      },
+      ximalaya: {
+        enabled: form.has('xm_enabled'), album_name: value('xm_album'),
+        limits: { title_max_chars: Number(value('xm_title_max') || 40) },
+      },
+      netease: {
+        enabled: form.has('ne_enabled'), podcast_name: value('ne_name'), voicelist_id: value('ne_voicelist'),
+      },
+      bilibili: {
+        enabled: form.has('bi_enabled'), collection_id: value('bi_collection_id'), collection_name: value('bi_collection_name'),
+      },
+      youtube: {
+        enabled: form.has('yt_enabled'), client_id: value('yt_client_id'), client_secret: value('yt_client_secret'),
+        playlist_id: value('yt_playlist_id'), playlist_name: value('yt_playlist_name'),
+        privacy_status: value('yt_privacy_status') || 'private', made_for_kids: form.has('yt_made_for_kids'),
+        category_id: String(currentYoutube.category_id || '22'),
+      },
+    },
+  };
+  const showIdInput = form.querySelector('[name="show_id"]');
+  if (showIdInput && !showIdInput.disabled) payload.id = value('show_id');
+  return payload;
+}
+
+async function saveSettingsForm(form) {
+  await api('/api/show', { method: 'POST', body: collectSettingsPayload(form) });
+  await loadEpisodeList();
+  return state.bootstrap.show;
+}
+
+async function startYoutubeOAuth(form = null) {
+  try {
+    if (form) await saveSettingsForm(form);
+    const data = await api('/api/youtube/oauth/start', { method: 'POST', body: {} });
+    window.location.assign(data.url);
+    return true;
+  } catch (err) {
+    if (err.code === 'YOUTUBE_CLIENT_ID_REQUIRED' && state.view !== 'settings') openView('settings');
+    toast(err.message, 'error');
+    return false;
+  }
+}
+
+async function disconnectYoutubeOAuth() {
+  try {
+    const data = await api('/api/youtube/oauth/disconnect', { method: 'POST', body: {} });
+    state.bootstrap.youtubeAuth = data.auth;
+    const pill = $('#youtube-auth-status');
+    if (pill) pill.outerHTML = youtubeAuthPill(data.auth);
+    toast('已断开 YouTube 授权', 'success');
+  } catch (err) { toast(err.message, 'error'); }
+}
+
 function renderSettings() {
   $('#breadcrumb').textContent = '节目与平台设置';
   const show = state.bootstrap.show;
@@ -301,6 +390,7 @@ function renderSettings() {
   const ne = show.platforms?.netease || {};
   const bi = show.platforms?.bilibili || {};
   const yt = show.platforms?.youtube || {};
+  const ytPrivacy = ['private', 'public', 'unlisted'].includes(yt.privacy_status) ? yt.privacy_status : 'private';
   $('#main-content').innerHTML = `
     <div class="section-title"><div><h1>节目与平台设置</h1><div class="muted small-text" style="margin-top:5px">这些信息只保存在本机数据目录。节目 ID 修改后会影响已有 episode.md 的归属。</div></div></div>
     <form id="settings-form">
@@ -314,7 +404,7 @@ function renderSettings() {
         </div>
       </section>
       <section class="card">
-        <div class="card-header"><h2>平台目标</h2><span class="pill warn">首次需要登录</span></div>
+        <div class="card-header"><h2>平台目标</h2><span class="pill warn">首次需要登录或授权</span></div>
         <div class="form-grid">
           <div class="card">
             <label class="check-row"><input type="checkbox" name="xz_enabled" ${xz.enabled !== false ? 'checked' : ''}>启用小宇宙</label>
@@ -333,40 +423,34 @@ function renderSettings() {
           </div>
           <div class="card">
             <label class="check-row"><input type="checkbox" name="bi_enabled" ${bi.enabled !== false ? 'checked' : ''}>启用 Bilibili</label>
-            <div class="hint" style="margin-top:12px">视频平台使用 720p video.mp4 与 1920×1080 主封面，不需要方形裁切。</div>
+            <div class="form-row" style="margin-top:12px"><label>默认合集名称</label><input type="text" name="bi_collection_name" value="${escapeHtml(bi.collection_name || '')}" placeholder="可选，精确匹配"><span class="hint">只有唯一精确匹配时才会自动选择；找不到或同名多项时不会盲选。</span></div>
+            <div class="form-row" style="margin-top:10px"><label>默认合集 ID</label><input type="text" name="bi_collection_id" value="${escapeHtml(bi.collection_id || '')}" placeholder="可选，页面属性中的 ID"></div>
+            <div class="hint" style="margin-top:10px">话题复用每期的“标签 / Bilibili 话题”字段。Bilibili 仍只会准备到投稿前，不会自动点击投稿。</div>
           </div>
           <div class="card">
-            <label class="check-row"><input type="checkbox" name="yt_enabled" ${yt.enabled !== false ? 'checked' : ''}>启用 YouTube</label>
-            <div class="hint" style="margin-top:12px">视频平台使用 720p video.mp4 与 1920×1080 主封面，不需要方形裁切。</div>
+            <label class="check-row"><input type="checkbox" name="yt_enabled" ${yt.enabled !== false ? 'checked' : ''}>启用 YouTube（官方 API）</label>
+            <div class="form-row" style="margin-top:12px"><label>OAuth client_id</label><input type="text" name="yt_client_id" value="${escapeHtml(yt.client_id || '')}" placeholder="Google Cloud OAuth 客户端 ID"></div>
+            <div class="form-row" style="margin-top:10px"><label>OAuth client_secret</label><input type="password" name="yt_client_secret" value="${escapeHtml(yt.client_secret || '')}" autocomplete="off" placeholder="Desktop / Web OAuth 客户端通常需要"><span class="hint">只保存在本机 show.json；不会写入日志或故障包。</span></div>
+            <div class="hint" style="margin-top:8px">在 Google Cloud Console 启用 YouTube Data API v3，并在 OAuth 客户端里加入重定向 URI：<span class="mono small-text">${escapeHtml(youtubeCallbackUri())}</span></div>
+            <div class="form-row" style="margin-top:10px"><label>默认播放列表 ID</label><input type="text" name="yt_playlist_id" value="${escapeHtml(yt.playlist_id || '')}" placeholder="PL...，可选"></div>
+            <div class="form-row" style="margin-top:10px"><label>播放列表名称（仅核对）</label><input type="text" name="yt_playlist_name" value="${escapeHtml(yt.playlist_name || '')}" placeholder="可选"></div>
+            <div class="form-row" style="margin-top:10px"><label>上传后的可见性</label><select name="yt_privacy_status">${[['private', '私密'], ['public', '公开'], ['unlisted', '不公开']].map(([value, label]) => `<option value="${value}" ${ytPrivacy === value ? 'selected' : ''}>${label}</option>`).join('')}</select><span class="hint">定时发布会按 YouTube 规则先保持私密，到 publishAt 再公开。</span></div>
+            <label class="check-row" style="margin-top:10px"><input type="checkbox" name="yt_made_for_kids" ${yt.made_for_kids ? 'checked' : ''}>标记为面向儿童的内容</label>
+            <div class="status-row" style="margin-top:12px"><span class="muted small-text">API 授权状态</span>${youtubeAuthPill(state.bootstrap.youtubeAuth)}</div>
+            <div class="button-row" style="margin-top:9px"><button type="button" class="button small primary" id="youtube-auth-button">授权 YouTube</button><button type="button" class="button small ghost" id="youtube-disconnect-button">断开授权</button></div>
+            <div class="hint" style="margin-top:10px">视频平台使用 720p video.mp4 与 1920×1080 主封面，不需要方形裁切。</div>
           </div>
         </div>
       </section>
       <div class="action-bar"><div class="muted small-text">配置保存后立即用于下一次检查。</div><div class="button-row"><button type="button" class="button ghost" id="settings-back">返回</button><button class="button primary" type="submit">保存设置</button></div></div>
     </form>`;
   $('#settings-back').addEventListener('click', showHome);
+  $('#youtube-auth-button').addEventListener('click', () => startYoutubeOAuth($('#settings-form')));
+  $('#youtube-disconnect-button').addEventListener('click', disconnectYoutubeOAuth);
   $('#settings-form').addEventListener('submit', async (event) => {
     event.preventDefault();
-    const form = new FormData(event.currentTarget);
-    const target = String(form.get('xz_target') || '').trim();
-    const idMatch = target.match(/\/podcast\/([^/?#]+)/i);
-    const payload = {
-      name: String(form.get('show_name') || '').trim() || '我的播客',
-      defaults: {
-        publish_mode: form.get('default_publish_mode'),
-        privacy: form.get('default_privacy'),
-      },
-      platforms: {
-        xiaoyuzhou: { enabled: form.has('xz_enabled'), show_url: target, podcast_id: idMatch ? idMatch[1] : (/^[A-Za-z0-9_-]{8,}$/.test(target) ? target : ''), podcast_name: String(form.get('xz_name') || '').trim() },
-        ximalaya: { enabled: form.has('xm_enabled'), album_name: String(form.get('xm_album') || '').trim(), limits: { title_max_chars: Number(form.get('xm_title_max') || 40) } },
-        netease: { enabled: form.has('ne_enabled'), podcast_name: String(form.get('ne_name') || '').trim(), voicelist_id: String(form.get('ne_voicelist') || '').trim() },
-        bilibili: { enabled: form.has('bi_enabled') },
-        youtube: { enabled: form.has('yt_enabled') },
-      },
-    };
-    if (!$('[name="show_id"]').disabled) payload.id = String(form.get('show_id') || '').trim();
     try {
-      await api('/api/show', { method: 'POST', body: payload });
-      await loadEpisodeList();
+      await saveSettingsForm(event.currentTarget);
       renderSettings();
       toast('设置已保存', 'success');
     } catch (err) { toast(err.message, 'error'); }
@@ -377,13 +461,23 @@ function renderDiagnostics() {
   $('#breadcrumb').textContent = '登录与错误日志';
   const boot = state.bootstrap;
   const events = (boot.recentEvents || []).slice(-25).reverse();
-  const platformRows = Object.entries(PLATFORM_NAMES).map(([id, name]) => `
+  const platformRows = Object.entries(PLATFORM_NAMES).map(([id, name]) => {
+    const meta = boot.platforms?.[id] || {};
+    const isOauth = meta.authType === 'oauth';
+    const status = isOauth
+      ? youtubeAuthPill(boot.youtubeAuth, `login-status-${id}`)
+      : `<span id="login-status-${id}" class="pill muted">尚未检查</span>`;
+    const actions = isOauth
+      ? `<button class="button small" data-youtube-auth>授权 YouTube</button><button class="button small ghost" data-check-login="${id}">检查授权</button>`
+      : `<button class="button small" data-open-login="${id}">打开平台页面</button><button class="button small ghost" data-check-login="${id}">检查登录</button>`;
+    return `
     <div class="status-card">
-      <div class="status-row"><strong>${name}</strong><span id="login-status-${id}" class="pill muted">尚未检查</span></div>
-      <div class="button-row" style="margin-top:9px"><button class="button small" data-open-login="${id}">打开平台页面</button><button class="button small ghost" data-check-login="${id}">检查登录</button></div>
-    </div>`).join('');
+      <div class="status-row"><strong>${name}</strong>${status}</div>
+      <div class="button-row" style="margin-top:9px">${actions}</div>
+    </div>`;
+  }).join('');
   $('#main-content').innerHTML = `
-    <div class="section-title"><div><h1>登录与诊断</h1><div class="muted small-text" style="margin-top:5px">登录全程在专用浏览器窗口中完成，本工具不会读取或记录密码、Cookie。</div></div></div>
+    <div class="section-title"><div><h1>登录与诊断</h1><div class="muted small-text" style="margin-top:5px">网页登录在专用浏览器中完成；YouTube 使用 Google OAuth。本工具不会读取或记录密码、Cookie。</div></div></div>
     <section class="card">
       <div class="card-header"><h2>运行环境</h2><span class="pill">v${escapeHtml(boot.version)}</span></div>
       <div class="settings-grid">
@@ -391,15 +485,15 @@ function renderDiagnostics() {
         <strong>Node</strong><span>${escapeHtml(boot.platform.node)} · ${escapeHtml(boot.platform.os)} / ${escapeHtml(boot.platform.arch)}</span>
         <strong>ffprobe</strong><span>${boot.platform.hasFfprobe ? '已安装，将使用精确媒体信息' : '未安装，使用内置解析器'}</span>
         <strong>专用浏览器</strong><span id="browser-detail">${boot.browser?.running ? `${escapeHtml(boot.browser.browser || 'Chrome')}，端口 ${boot.browser.port}` : '未运行'}</span></div>
-      <div class="button-row" style="margin-top:14px"><button class="button primary" id="start-browser-button">启动专用浏览器</button><button class="button" id="check-all-login-button">检查全部平台登录</button></div>
+      <div class="button-row" style="margin-top:14px"><button class="button primary" id="start-browser-button">启动专用浏览器</button><button class="button" id="check-all-login-button">检查全部平台状态</button></div>
     </section>
     <section class="card">
-      <div class="card-header"><h2>平台登录</h2><span class="muted small-text">验证码和扫码登录需要你亲自完成</span></div>
+      <div class="card-header"><h2>平台登录 / API 授权</h2><span class="muted small-text">验证码、扫码和 Google 授权需要你亲自完成</span></div>
       <div class="grid-3">${platformRows}</div>
     </section>
     <section class="card">
       <div class="card-header"><h2>导出错误日志</h2></div>
-      <p class="muted">生成一个本地 ZIP，包含程序版本、任务步骤、错误信息、状态文件和脱敏日志。不会包含 Cookie、浏览器配置、音频和完整简介。</p>
+      <p class="muted">生成一个本地 ZIP，包含程序版本、任务步骤、错误信息、状态文件和脱敏日志。不会包含 Cookie、OAuth Token、浏览器配置、音频和完整简介。</p>
       <label class="check-row" style="margin-bottom:12px"><input type="checkbox" id="bundle-screenshots">包含最近失败截图（截图可能显示页面画面）</label>
       <div class="button-row"><button class="button primary" id="export-bundle-button">导出脱敏故障包</button><span id="bundle-result" class="muted small-text"></span></div>
     </section>
@@ -413,6 +507,7 @@ function renderDiagnostics() {
     try { await api('/api/browser/open', { method: 'POST', body: { platform: button.dataset.openLogin } }); toast('已在专用浏览器中打开，请在该窗口完成登录'); }
     catch (err) { toast(err.message, 'error'); }
   }));
+  $$('[data-youtube-auth]').forEach((button) => button.addEventListener('click', () => startYoutubeOAuth()));
   $$('[data-check-login]').forEach((button) => button.addEventListener('click', () => checkLogins([button.dataset.checkLogin])));
   $('#export-bundle-button').addEventListener('click', exportSupportBundle);
   $('#refresh-diagnostics-button').addEventListener('click', async () => { await loadEpisodeList(); renderDiagnostics(); });
@@ -435,15 +530,25 @@ async function checkLogins(platforms = null) {
     state.bootstrap.browser = data.browser;
     updateShell();
     for (const [platform, result] of Object.entries(data.results || {})) {
+      const isYoutube = platform === 'youtube';
       const pill = $(`#login-status-${platform}`);
       if (pill) {
-        pill.textContent = result.loggedIn ? '已登录' : '需要登录';
+        pill.textContent = result.loggedIn ? (isYoutube ? '已授权' : '已登录') : (isYoutube ? '需要授权' : '需要登录');
         pill.className = `pill ${result.loggedIn ? 'ok' : 'warn'}`;
         pill.title = result.message || '';
       }
-      if (!result.loggedIn && !platforms) toast(`${PLATFORM_NAMES[platform]}需要登录`, 'error');
+      if (isYoutube) {
+        state.bootstrap.youtubeAuth = {
+          ...(state.bootstrap.youtubeAuth || {}),
+          configured: Boolean(state.bootstrap.show?.platforms?.youtube?.client_id),
+          authorized: Boolean(result.loggedIn),
+          can_refresh: !result.loggedIn,
+          message: result.message || '',
+        };
+      }
+      if (!result.loggedIn && !platforms) toast(`${PLATFORM_NAMES[platform]}${isYoutube ? '需要授权' : '需要登录'}`, 'error');
     }
-    if (!platforms) toast('登录检查完成');
+    if (!platforms) toast('平台状态检查完成');
   } catch (err) { toast(err.message, 'error'); }
 }
 
@@ -479,11 +584,11 @@ async function exportSupportBundle() {
 function showHelp() {
   showModal(`<div class="modal-header"><h2>使用说明</h2><button class="modal-close">×</button></div>
     <ol style="line-height:1.9;padding-left:20px">
-      <li><strong>首次设置：</strong>填写节目名称；音频平台填写小宇宙/喜马拉雅/网易云目标，视频平台直接启用 Bilibili 和 YouTube。</li>
-      <li><strong>登录一次：</strong>打开“登录与错误日志”，启动专用浏览器，分别打开五个平台并手动完成登录。</li>
-      <li><strong>每一期：</strong>新建节目 → 填标题和简介 → 上传音频和 1920×1080 主封面；投音频平台时确认方图裁切，投 Bilibili / YouTube 时先生成 720p 视频。</li>
+      <li><strong>首次设置：</strong>填写节目名称、各平台目标，以及 Bilibili 默认合集和 YouTube OAuth 信息。</li>
+      <li><strong>登录或授权：</strong>小宇宙、喜马拉雅、网易云音乐、Bilibili 在专用浏览器里手动登录一次；YouTube 在设置页点击“授权 YouTube”完成 Google OAuth。</li>
+      <li><strong>每一期：</strong>新建节目 → 填标题、简介和标签 → 上传音频和 1920×1080 主封面；投音频平台时确认方图裁切，投 Bilibili / YouTube 时先生成 720p 视频。</li>
       <li><strong>先检查：</strong>点击“检查”查看资产、错误、警告、时长和时间轴。</li>
-      <li><strong>准备或发布：</strong>“准备到浏览器”只会填表，不会提交；Bilibili / YouTube 当前停在正式提交前，核对后由你在浏览器完成最后一步。</li>
+      <li><strong>准备或发布：</strong>“准备 / 预检”不会正式提交；YouTube 正式发布会走官方 API，Bilibili 停在投稿前，核对后由你手动提交。</li>
       <li><strong>出问题时：</strong>在诊断页导出脱敏故障包，把 ZIP 发给维护者即可。</li>
     </ol>
     <div class="issue warning"><span class="issue-level">注意</span><div>平台网页经常改版，自动填入属于实验性功能。程序找不到按钮或输入框时会停止并保存截图，不会盲点提交。</div></div>
@@ -532,6 +637,7 @@ function renderEpisode() {
       <div class="form-grid">
         <div class="form-row full"><label for="title-input">标题</label><input id="title-input" type="text" value="${escapeHtml(meta.title || '')}" placeholder="输入本期节目标题"></div>
         <div class="form-row full"><label for="description-input">简介与时间轴</label><textarea id="description-input" placeholder="每行一个自然段；时间轴行以 00:15:00 或 15:00 开头">${escapeHtml(episode.description || '')}</textarea><span class="hint">程序只检查时间轴顺序和是否超过音频时长，不会改写简介。</span></div>
+        <div class="form-row full"><label for="tags-input">标签 / Bilibili 话题 / YouTube tags</label><input id="tags-input" type="text" value="${escapeHtml((meta.tags || []).join('，'))}" placeholder="用中文逗号或英文逗号分隔"><span class="hint">Bilibili 会按完全匹配选择话题，YouTube 会写入视频 tags。</span></div>
         <div class="form-row"><label>目标平台</label><div style="display:flex;gap:14px;flex-wrap:wrap;padding-top:4px">${platformCheckboxes(meta)}</div></div>
         <div class="form-row"><label for="publish-mode">发布方式</label><select id="publish-mode">${Object.entries(MODE_NAMES).map(([value, label]) => `<option value="${value}" ${meta.publish_mode === value ? 'selected' : ''}>${label}</option>`).join('')}</select></div>
         <div class="form-row" id="publish-at-row" style="${meta.publish_mode === 'scheduled' ? '' : 'display:none'}"><label for="publish-at">定时发布时间</label><input id="publish-at" type="datetime-local" value="${escapeHtml(toLocalDateTimeInput(meta.publish_at))}"></div>
@@ -599,7 +705,7 @@ function renderEpisode() {
     </section>
     <div class="action-bar">
       <div class="button-row"><button class="button" id="save-episode-button">保存信息</button><button class="button" id="validate-button">检查</button></div>
-      <div class="button-row"><button class="button" id="prepare-button">准备到浏览器</button><button class="button danger" id="publish-button">确认发布</button></div>
+      <div class="button-row"><button class="button" id="prepare-button">准备 / 预检</button><button class="button danger" id="publish-button">确认发布</button></div>
     </div>`;
   $('#episode-home-button').addEventListener('click', showHome);
   $('#save-episode-button').addEventListener('click', () => saveEpisodeForm(false));
@@ -910,6 +1016,7 @@ function collectEpisodeForm() {
     publish_at: publishAt,
     privacy: $('#privacy-select').value,
     ai_generated: $('#ai-generated').checked,
+    tags: [...new Set($('#tags-input').value.split(/[,，]/).map((item) => item.trim()).filter(Boolean))],
   };
 }
 
@@ -1341,13 +1448,13 @@ function updateJobPanel(job) {
   const stepRows = (job.steps || []).map((step) => {
     const stepper = step.status === 'running' ? 'warn' : step.status === 'completed' ? 'ok' : 'error';
     return `<div class="job-step">
-      <div class="job-step-header"><strong>${escapeHtml(PLATFORM_NAMES[step.platform] || step.platform)} · ${step.action === 'publish' ? '正式发布' : '准备表单'}</strong><span class="pill ${stepper}">${step.status === 'running' ? '执行中' : step.status === 'completed' ? '完成' : '失败'}</span></div>
+      <div class="job-step-header"><strong>${escapeHtml(PLATFORM_NAMES[step.platform] || step.platform)} · ${step.action === 'publish' ? '正式发布' : '准备 / 预检'}</strong><span class="pill ${stepper}">${step.status === 'running' ? '执行中' : step.status === 'completed' ? '完成' : '失败'}</span></div>
       ${step.error ? `<div class="error-text" style="margin-top:6px">${escapeHtml(step.code ? `[${step.code}] ` : '')}${escapeHtml(step.error)}</div>` : (step.message ? `<div class="muted small-text" style="margin-top:6px">${escapeHtml(step.message)}</div>` : '')}
       ${(step.warnings || []).map((warning) => `<div class="hint" style="color:#b54708;margin-top:5px">${escapeHtml(warning)}</div>`).join('')}
     </div>`;
   }).join('');
   panel.innerHTML = `
-    <div class="status-row" style="margin-bottom:12px"><div><strong>任务 ${escapeHtml(job.id.slice(0, 8))}</strong><div class="muted small-text">${escapeHtml(job.action === 'publish' ? '正式发布' : '准备表单')} · ${escapeHtml(formatDate(job.createdAt))}</div></div>${statusPill(job.status)}</div>
+    <div class="status-row" style="margin-bottom:12px"><div><strong>任务 ${escapeHtml(job.id.slice(0, 8))}</strong><div class="muted small-text">${escapeHtml(job.action === 'publish' ? '正式发布' : '准备 / 预检')} · ${escapeHtml(formatDate(job.createdAt))}</div></div>${statusPill(job.status)}</div>
     <div class="steps">${stepRows || '<div class="muted">任务正在排队…</div>'}</div>
     ${job.status !== 'running' && job.status !== 'queued' ? `<div style="margin-top:14px"><div class="section-title"><h3>各平台当前状态</h3></div><div class="issue-list">${stateCards}</div></div>` : ''}
     ${['failed', 'partial'].includes(job.status) ? '<div class="button-row" style="margin-top:14px"><button class="button small" id="job-export-bundle">导出本期脱敏故障包</button></div>' : ''}`;

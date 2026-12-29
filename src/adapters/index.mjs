@@ -17,7 +17,8 @@ export const PLATFORM_META = Object.fromEntries(Object.values(ADAPTERS).map((ada
   {
     name: adapter.name,
     kind: adapter.kind || 'audio',
-    loginUrl: adapter.loginUrl,
+    loginUrl: adapter.loginUrl || null,
+    authType: adapter.authType || 'browser',
     experimental: Boolean(adapter.experimental),
   },
 ]));

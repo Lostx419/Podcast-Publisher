@@ -23,15 +23,18 @@ episodes/101/video.mp4
 episodes/101/video.json
 episodes/101/media.json
 state/101.json
+credentials/youtube-token.json
 ```
 
 Frontmatter values use JSON syntax. The description is plain text below the second `---`. Timeline lines starting with `HH:MM:SS` or `MM:SS` are checked for format, ordering, and media duration. The validator never rewrites them.
 
-Audio platforms use `audio` and `cover-square`; video platforms use fresh `video.mp4` and the 1920×1080 `cover-master`. A mixed target list requires both.
+Audio platforms use `audio` and `cover-square`; video platforms use fresh `video.mp4` and the 1920×1080 `cover-master`. A mixed target list requires both. Episode `tags` feed Bilibili topics and YouTube tags.
 
-## Browser login
+## Browser login and YouTube OAuth
 
-The dedicated browser profile is stored under `<data-dir>/browser-profile`. The user must log in manually in that window for all five platforms. Do not copy a normal Chrome profile into it.
+The dedicated browser profile is stored under `<data-dir>/browser-profile`. The user must log in manually in that window for Xiaoyuzhou, Ximalaya, NetEase Cloud Music, and Bilibili. Do not copy a normal Chrome profile into it.
+
+YouTube does not use the dedicated browser login. Configure `platforms.youtube.client_id`, optional `client_secret`, and `playlist_id` in `show.json` or the settings page, then click “授权 YouTube”. The OAuth callback is `http://127.0.0.1:<port>/api/youtube/oauth/callback`; register the exact URI in Google Cloud. The access/refresh token is stored only in `<data-dir>/credentials/youtube-token.json`.
 
 ## Failure bundle
 

@@ -51,6 +51,8 @@ export function createDefaultShow() {
       },
       bilibili: {
         enabled: true,
+        collection_id: '',
+        collection_name: '',
         limits: {
           title_max_chars: 80,
           description_max_chars: 2000,
@@ -58,6 +60,13 @@ export function createDefaultShow() {
       },
       youtube: {
         enabled: true,
+        client_id: '',
+        client_secret: '',
+        playlist_id: '',
+        playlist_name: '',
+        privacy_status: 'private',
+        made_for_kids: false,
+        category_id: '22',
         limits: {
           title_max_chars: 100,
           description_max_chars: 5000,

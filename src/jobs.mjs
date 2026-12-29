@@ -104,7 +104,7 @@ export class JobManager {
 
       updatePlatformState(this.dataDir, episode.id, platform, {
         status: job.action === 'publish' ? 'publishing' : 'preparing',
-        message: job.action === 'publish' ? '正在准备并提交' : '正在准备浏览器表单',
+        message: job.action === 'publish' ? '正在准备并提交' : '正在检查并准备',
         job_id: job.id,
       });
 
@@ -124,7 +124,7 @@ export class JobManager {
 
       try {
         const adapter = getAdapter(platform);
-        this.log(job, 'info', platform, job.action === 'publish' ? '开始准备并正式发布' : '开始准备浏览器表单');
+        this.log(job, 'info', platform, job.action === 'publish' ? '开始准备并正式发布' : '开始准备（不会正式提交）');
         const result = job.action === 'publish' ? await adapter.publish(ctx) : await adapter.prepare(ctx);
         step.status = 'completed';
         step.message = result.message || '';
@@ -137,6 +137,8 @@ export class JobManager {
           message: result.message || '',
           warnings: step.warnings,
           page_id: result.pageId || null,
+          external_id: result.videoId || null,
+          url: result.url || null,
           job_id: job.id,
         });
         this.log(job, 'info', platform, result.message || '步骤完成', { status: result.status });

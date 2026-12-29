@@ -19,6 +19,11 @@ import { BrowserManager } from './browser.mjs';
 import { ADAPTERS, PLATFORM_META } from './adapters/index.mjs';
 import { JobManager } from './jobs.mjs';
 import { VIDEO_PROFILE, buildVideoSourceRecord, detectMediaTools, getVideoState, probeVideo, renderVideo } from './video.mjs';
+import { escapeHtml } from './adapters/common.mjs';
+import {
+  YOUTUBE_OAUTH_CALLBACK_PATH, clearYoutubeToken, createPkcePair, createYoutubeAuthorizationUrl,
+  exchangeYoutubeCode, getYoutubeAuthStatus,
+} from './youtube-api.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const PUBLIC_DIR = path.resolve(__dirname, '..', 'public');
@@ -49,6 +54,19 @@ function json(res, status, body) {
 function textResponse(res, status, body, contentType = 'text/plain; charset=utf-8') {
   const data = Buffer.from(String(body));
   res.writeHead(status, { 'Content-Type': contentType, 'Content-Length': data.length, 'Cache-Control': 'no-store' });
+  res.end(data);
+}
+
+function oauthResponse(res, status, title, message) {
+  const body = `<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${escapeHtml(title)}</title><style>body{font-family:system-ui,-apple-system,Segoe UI,sans-serif;max-width:640px;margin:12vh auto;padding:0 24px;color:#1f2937;line-height:1.7}a{display:inline-block;margin-top:16px;color:#2563eb}</style></head><body><h1>${escapeHtml(title)}</h1><p>${escapeHtml(message)}</p><a href="/">返回 Podcast Publisher</a></body></html>`;
+  const data = Buffer.from(body);
+  res.writeHead(status, {
+    'Content-Type': 'text/html; charset=utf-8',
+    'Content-Length': data.length,
+    'Cache-Control': 'no-store',
+    'Content-Security-Policy': "default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'",
+    'X-Content-Type-Options': 'nosniff',
+  });
   res.end(data);
 }
 
@@ -249,6 +267,8 @@ export function createPublisherApp(options = {}) {
   const token = crypto.randomBytes(24).toString('base64url');
   const browser = new BrowserManager(dataDir, { headless });
   const jobs = new JobManager({ dataDir, browser, headless });
+  const youtubeFetch = options.youtubeFetch || fetch;
+  const youtubeOAuthStates = new Map();
   const videoTasks = new Map();
   let mediaTools = null;
   let actualPort = options.port ?? 4173;
@@ -407,6 +427,34 @@ export function createPublisherApp(options = {}) {
       }
 
       if (!pathname.startsWith('/api/')) return textResponse(res, 404, 'Not found');
+
+      if (req.method === 'GET' && pathname === YOUTUBE_OAUTH_CALLBACK_PATH) {
+        const state = url.searchParams.get('state') || '';
+        const oauth = state ? youtubeOAuthStates.get(state) : null;
+        if (state) youtubeOAuthStates.delete(state);
+        if (!oauth || oauth.expiresAt <= Date.now()) {
+          return oauthResponse(res, 400, '授权会话无效', '请返回 Podcast Publisher，重新点击“授权 YouTube”。');
+        }
+        const oauthError = url.searchParams.get('error');
+        if (oauthError) {
+          const detail = url.searchParams.get('error_description') || oauthError;
+          logEvent(dataDir, { level: 'error', scope: 'youtube', message: 'YouTube OAuth denied', code: oauthError });
+          return oauthResponse(res, 400, 'YouTube 授权未完成', detail);
+        }
+        const code = url.searchParams.get('code') || '';
+        if (!code) return oauthResponse(res, 400, 'YouTube 授权失败', 'Google 没有返回授权码，请重新发起授权。');
+        try {
+          await exchangeYoutubeCode({
+            dataDir, show: loadShow(dataDir), code, redirectUri: oauth.redirectUri, codeVerifier: oauth.verifier, fetchImpl: youtubeFetch,
+          });
+          logEvent(dataDir, { level: 'info', scope: 'youtube', message: 'YouTube OAuth connected' });
+          return oauthResponse(res, 200, 'YouTube 授权完成', '授权已保存到本机凭据目录，可以关闭此标签页并返回 Podcast Publisher。');
+        } catch (err) {
+          logEvent(dataDir, { level: 'error', scope: 'youtube', message: err.message || 'YouTube OAuth failed', code: err.code || null });
+          return oauthResponse(res, 400, 'YouTube 授权失败', err.message || '换取授权 Token 失败，请重新授权。');
+        }
+      }
+
       const isReadonlyMedia = (req.method === 'GET' || req.method === 'HEAD')
         && /^\/api\/episodes\/[^/]+\/media$/.test(pathname);
       const suppliedToken = String(req.headers['x-publisher-token'] || (isReadonlyMedia ? url.searchParams.get('token') || '' : ''));
@@ -416,6 +464,7 @@ export function createPublisherApp(options = {}) {
         const show = loadShow(dataDir);
         const browserStatus = await browser.status();
         const tools = getMediaTools();
+        const youtubeAuth = await getYoutubeAuthStatus({ dataDir, show, fetchImpl: youtubeFetch, refresh: false });
         return json(res, 200, {
           version: cliVersion(),
           dataDir,
@@ -431,6 +480,7 @@ export function createPublisherApp(options = {}) {
           show,
           episodes: listEpisodes(dataDir),
           platforms: PLATFORM_META,
+          youtubeAuth,
           browser: browserStatus,
           jobs: jobs.list().slice(0, 10),
           recentEvents: readRecentEvents(dataDir, { limit: 100 }),
@@ -444,6 +494,36 @@ export function createPublisherApp(options = {}) {
         return json(res, 200, { show });
       }
 
+      if (pathname === '/api/youtube/oauth/start' && req.method === 'POST') {
+        const now = Date.now();
+        for (const [key, item] of youtubeOAuthStates) {
+          if (item.expiresAt <= now) youtubeOAuthStates.delete(key);
+        }
+        const show = loadShow(dataDir);
+        const state = crypto.randomBytes(24).toString('base64url');
+        const pkce = createPkcePair();
+        const redirectUri = `${url.origin}${YOUTUBE_OAUTH_CALLBACK_PATH}`;
+        const authorizationUrl = createYoutubeAuthorizationUrl({ show, redirectUri, state, codeChallenge: pkce.challenge });
+        const expiresAt = now + 10 * 60 * 1000;
+        youtubeOAuthStates.set(state, { verifier: pkce.verifier, redirectUri, expiresAt });
+        logEvent(dataDir, { level: 'info', scope: 'youtube', message: 'YouTube OAuth started' });
+        return json(res, 200, { url: authorizationUrl, redirectUri, expiresAt: new Date(expiresAt).toISOString() });
+      }
+
+      if (pathname === '/api/youtube/oauth/status' && req.method === 'GET') {
+        const auth = await getYoutubeAuthStatus({
+          dataDir, show: loadShow(dataDir), fetchImpl: youtubeFetch, refresh: url.searchParams.get('refresh') === '1',
+        });
+        return json(res, 200, { auth });
+      }
+
+      if (pathname === '/api/youtube/oauth/disconnect' && req.method === 'POST') {
+        clearYoutubeToken(dataDir);
+        logEvent(dataDir, { level: 'info', scope: 'youtube', message: 'YouTube OAuth disconnected' });
+        const auth = await getYoutubeAuthStatus({ dataDir, show: loadShow(dataDir), fetchImpl: youtubeFetch, refresh: false });
+        return json(res, 200, { auth });
+      }
+
       if (pathname === '/api/browser/start' && req.method === 'POST') {
         const status = await browser.ensureRunning();
         logEvent(dataDir, { level: 'info', scope: 'browser', message: 'Dedicated browser started', browser: status.browser, port: status.port });
@@ -455,6 +535,9 @@ export function createPublisherApp(options = {}) {
         const platform = String(body.platform || '');
         const adapter = ADAPTERS[platform];
         if (!adapter) return json(res, 400, { error: '未知平台。' });
+        if (adapter.authType === 'oauth') {
+          return json(res, 400, { error: 'YouTube 使用 OAuth 授权，请在设置页点击“授权 YouTube”。', code: 'OAUTH_PLATFORM' });
+        }
         const targetUrl = platform === 'xiaoyuzhou' && body.useShowUrl
           ? String(loadShow(dataDir).platforms?.xiaoyuzhou?.show_url || adapter.loginUrl)
           : adapter.loginUrl;
@@ -466,11 +549,12 @@ export function createPublisherApp(options = {}) {
         const body = await readJsonBody(req);
         const requested = body.platform ? [body.platform] : Object.keys(ADAPTERS);
         const results = {};
+        const show = loadShow(dataDir);
         for (const platform of requested) {
           const adapter = ADAPTERS[platform];
           if (!adapter) continue;
           try {
-            const result = await adapter.checkLogin(browser, loadShow(dataDir));
+            const result = await adapter.checkLogin({ browser, dataDir, show });
             results[platform] = { ok: true, loggedIn: Boolean(result.loggedIn), message: result.message, url: result.url };
           } catch (err) {
             results[platform] = { ok: false, loggedIn: false, message: err.message, code: err.code || 'CHECK_FAILED' };
@@ -718,7 +802,7 @@ export function createPublisherApp(options = {}) {
 
       return json(res, 404, { error: 'API 路由不存在。' });
     } catch (err) {
-      const status = err.statusCode || err.code === 'VALIDATION_FAILED' ? err.statusCode || 409 : 500;
+      const status = err.statusCode || (err.code === 'VALIDATION_FAILED' ? 409 : /^YOUTUBE_(CLIENT_ID_REQUIRED|OAUTH_INVALID|AUTH_REQUIRED|AUTH_FAILED|AUTH_REFRESH_FAILED)$/.test(err.code || '') ? 400 : 500);
       logEvent(dataDir, { level: 'error', scope: 'server', message: err.message || String(err), code: err.code || null });
       return json(res, status, {
         error: err.message || '服务器内部错误。',

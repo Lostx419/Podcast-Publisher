@@ -19,7 +19,7 @@ export const xiaoyuzhou = {
   loginUrl: 'https://podcaster.xiaoyuzhoufm.com/podcast',
   experimental: true,
 
-  async checkLogin(browser) {
+  async checkLogin({ browser }) {
     const page = await browser.openPage(this.loginUrl, /podcaster\.xiaoyuzhoufm\.com\/podcast\/?(?:\?|$)/i);
     await sleep(1200);
     const url = await page.evaluate('location.href').catch(() => '');
@@ -84,7 +84,7 @@ export const xiaoyuzhou = {
 
   async publish(ctx) {
     if (ctx.episode.meta.publish_mode === 'scheduled' || ctx.episode.meta.privacy !== 'public' || ctx.episode.meta.ai_generated) {
-      throw new AdapterError('UNSUPPORTED_OPTION', '当前小宇宙自动提交仅支持公开、立即发布、非 AI 生成。其他选项请使用“准备到浏览器”后手动提交。');
+      throw new AdapterError('UNSUPPORTED_OPTION', '当前小宇宙自动提交仅支持公开、立即发布、非 AI 生成。其他选项请使用“准备 / 预检”后手动提交。');
     }
     await this.prepare(ctx);
     const page = await ctx.findPage(/podcaster\.xiaoyuzhoufm\.com/);

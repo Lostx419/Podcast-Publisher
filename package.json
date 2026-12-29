@@ -1,6 +1,6 @@
 {
   "name": "podcast-publisher",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "description": "A lightweight local web workbench for publishing podcast episodes to Xiaoyuzhou, Ximalaya, NetEase Cloud Music, Bilibili, and YouTube.",
   "type": "module",
   "private": true,

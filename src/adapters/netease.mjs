@@ -56,7 +56,7 @@ export const netease = {
   loginUrl: LOGIN_URL,
   experimental: true,
 
-  async checkLogin(browser) {
+  async checkLogin({ browser }) {
     const page = await browser.openPage(LOGIN_URL, /music\.163\.com\/st\/ncreator/i);
     await sleep(1500);
     const url = await page.evaluate('location.href').catch(() => '');
@@ -105,7 +105,7 @@ export const netease = {
 
   async publish(ctx) {
     if (ctx.episode.meta.publish_mode === 'scheduled' || ctx.episode.meta.privacy !== 'public' || ctx.episode.meta.ai_generated) {
-      throw new AdapterError('UNSUPPORTED_OPTION', '当前网易云自动提交仅支持公开、立即发布、非 AI 生成。定时发布、私密或 AI 选项请使用“准备到浏览器”后手动提交。');
+      throw new AdapterError('UNSUPPORTED_OPTION', '当前网易云自动提交仅支持公开、立即发布、非 AI 生成。定时发布、私密或 AI 选项请使用“准备 / 预检”后手动提交。');
     }
     await this.prepare(ctx);
     const page = await ctx.findPage(/music\.163\.com\/st\/ncreator\/upload/i);

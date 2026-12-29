@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { createPublisherApp } from '../src/app.mjs';
+import { YOUTUBE_SCOPE } from '../src/youtube-api.mjs';
 
 function wavBuffer(seconds = 2, sampleRate = 8000) {
   const dataSize = sampleRate * 2 * seconds;
@@ -45,6 +46,10 @@ test('local web API creates, validates, and exports an episode', async () => {
     assert.equal(typeof bootstrap.mediaTools.ffmpeg.available, 'boolean');
     assert.equal(bootstrap.platforms.bilibili.kind, 'video');
     assert.equal(bootstrap.platforms.youtube.kind, 'video');
+    assert.equal(bootstrap.platforms.youtube.authType, 'oauth');
+    assert.equal(bootstrap.show.platforms.youtube.privacy_status, 'private');
+    assert.equal(bootstrap.show.platforms.bilibili.collection_id, '');
+    assert.equal(bootstrap.youtubeAuth.configured, false);
     assert.ok(bootstrap.show.defaults.platforms.includes('bilibili'));
     assert.ok(bootstrap.show.defaults.platforms.includes('youtube'));
 
@@ -56,9 +61,10 @@ test('local web API creates, validates, and exports an episode', async () => {
     response = await fetch(base + '/api/episodes/1', {
       method: 'PUT',
       headers: { ...headers, 'content-type': 'application/json' },
-      body: JSON.stringify({ title: '测试节目', description: '测试简介\n00:00 开场\n00:01 结束', platforms: ['xiaoyuzhou', 'ximalaya', 'netease'], publish_mode: 'draft_then_confirm', privacy: 'public', ai_generated: false }),
+      body: JSON.stringify({ title: '测试节目', description: '测试简介\n00:00 开场\n00:01 结束', tags: ['测试', '播客'], platforms: ['xiaoyuzhou', 'ximalaya', 'netease'], publish_mode: 'draft_then_confirm', privacy: 'public', ai_generated: false }),
     });
     assert.equal(response.status, 200);
+    assert.deepEqual((await response.json()).episode.meta.tags, ['测试', '播客']);
 
     response = await fetch(base + '/api/episodes/1/audio?name=audio.wav&duration=2', { method: 'POST', headers, body: wavBuffer(2) });
     assert.equal(response.status, 200, await response.clone().text());
@@ -115,18 +121,112 @@ test('local web API creates, validates, and exports an episode', async () => {
     const validation = (await response.json()).validation;
     assert.equal(validation.ok, true, JSON.stringify(validation.issues, null, 2));
 
+    const secretMarker = 'youtube-client-secret-must-not-leak';
+    const tokenMarker = 'youtube-access-token-must-not-leak';
+    response = await fetch(base + '/api/show', {
+      method: 'POST', headers: { ...headers, 'content-type': 'application/json' },
+      body: JSON.stringify({ platforms: { youtube: { client_secret: secretMarker } } }),
+    });
+    assert.equal(response.status, 200);
+    fs.writeFileSync(path.join(dataDir, 'credentials', 'youtube-token.json'), JSON.stringify({ access_token: tokenMarker, refresh_token: 'refresh-marker' }));
+
     response = await fetch(base + '/api/support-bundle', { method: 'POST', headers: { ...headers, 'content-type': 'application/json' }, body: JSON.stringify({ episodeId: '1' }) });
     assert.equal(response.status, 200);
     const bundle = await response.json();
     assert.ok(bundle.filename.endsWith('.zip'));
     assert.ok(bundle.entries.includes('manifest.json'));
     assert.ok(bundle.entries.includes('events.json'));
+    assert.ok(!bundle.entries.includes('show.json'));
+    assert.ok(!bundle.entries.some((name) => name.includes('youtube-token')));
 
     const zip = await fetch(base + bundle.downloadPath, { headers });
     assert.equal(zip.status, 200);
     const bytes = Buffer.from(await zip.arrayBuffer());
     assert.equal(bytes.subarray(0, 2).toString('ascii'), 'PK');
     assert.ok(!bytes.includes(Buffer.from(token)));
+    assert.ok(!bytes.includes(Buffer.from(secretMarker)));
+    assert.ok(!bytes.includes(Buffer.from(tokenMarker)));
+  } finally {
+    await app.close();
+    fs.rmSync(dataDir, { recursive: true, force: true });
+  }
+});
+
+
+test('youtube OAuth start, callback, status, check, and disconnect work', async () => {
+  const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'pp-app-youtube-'));
+  const tokenRequests = [];
+  const youtubeFetch = async (url, options = {}) => {
+    assert.equal(String(url), 'https://oauth2.googleapis.com/token');
+    tokenRequests.push(options.body);
+    return new Response(JSON.stringify({
+      access_token: 'oauth-access-token', refresh_token: 'oauth-refresh-token',
+      expires_in: 3600, scope: YOUTUBE_SCOPE, token_type: 'Bearer',
+    }), { status: 200, headers: { 'content-type': 'application/json' } });
+  };
+  const app = createPublisherApp({ port: 0, dataDir, youtubeFetch });
+  const address = await app.listen(0, '127.0.0.1');
+  const base = address.url;
+  try {
+    const page = await fetch(base + '/');
+    const html = await page.text();
+    const localToken = html.match(/name="publisher-token" content="([^"]+)"/)?.[1];
+    assert.ok(localToken);
+    const headers = { 'x-publisher-token': localToken, 'content-type': 'application/json' };
+
+    let response = await fetch(base + '/api/youtube/oauth/start', { method: 'POST', headers, body: '{}' });
+    assert.equal(response.status, 400);
+    assert.equal((await response.json()).code, 'YOUTUBE_CLIENT_ID_REQUIRED');
+
+    response = await fetch(base + '/api/show', {
+      method: 'POST', headers,
+      body: JSON.stringify({ platforms: { youtube: { client_id: 'oauth-client-id', client_secret: 'oauth-client-secret', playlist_id: 'PL-test' } } }),
+    });
+    assert.equal(response.status, 200);
+    const savedShow = await response.json();
+    assert.equal(savedShow.show.platforms.youtube.playlist_id, 'PL-test');
+
+    response = await fetch(base + '/api/youtube/oauth/start', { method: 'POST', headers, body: '{}' });
+    assert.equal(response.status, 200, await response.clone().text());
+    const oauth = await response.json();
+    assert.equal(oauth.redirectUri, base + '/api/youtube/oauth/callback');
+    const authUrl = new URL(oauth.url);
+    assert.equal(authUrl.searchParams.get('redirect_uri'), oauth.redirectUri);
+    assert.equal(authUrl.searchParams.get('scope'), YOUTUBE_SCOPE);
+    assert.ok(authUrl.searchParams.get('code_challenge'));
+    const state = authUrl.searchParams.get('state');
+    assert.ok(state);
+
+    response = await fetch(base + '/api/youtube/oauth/callback?state=' + encodeURIComponent(state) + '&code=authorization-code');
+    assert.equal(response.status, 200);
+    assert.match(await response.text(), /授权完成/);
+    assert.equal(tokenRequests.length, 1);
+    assert.equal(tokenRequests[0].get('client_id'), 'oauth-client-id');
+    assert.equal(tokenRequests[0].get('client_secret'), 'oauth-client-secret');
+    assert.equal(tokenRequests[0].get('code'), 'authorization-code');
+    assert.equal(tokenRequests[0].get('redirect_uri'), oauth.redirectUri);
+    assert.ok(tokenRequests[0].get('code_verifier'));
+
+    response = await fetch(base + '/api/youtube/oauth/callback?state=' + encodeURIComponent(state) + '&code=replay');
+    assert.equal(response.status, 400);
+
+    response = await fetch(base + '/api/youtube/oauth/status', { headers: { 'x-publisher-token': localToken } });
+    assert.equal(response.status, 200);
+    const status = await response.json();
+    assert.equal(status.auth.authorized, true);
+    assert.equal(status.auth.has_playlist_scope, true);
+    assert.ok(!JSON.stringify(status).includes('oauth-access-token'));
+
+    response = await fetch(base + '/api/browser/check', { method: 'POST', headers, body: JSON.stringify({ platform: 'youtube' }) });
+    assert.equal(response.status, 200);
+    const check = await response.json();
+    assert.equal(check.results.youtube.loggedIn, true);
+
+    response = await fetch(base + '/api/youtube/oauth/disconnect', { method: 'POST', headers, body: '{}' });
+    assert.equal(response.status, 200);
+    const disconnected = await response.json();
+    assert.equal(disconnected.auth.authorized, false);
+    assert.ok(!fs.existsSync(path.join(dataDir, 'credentials', 'youtube-token.json')));
   } finally {
     await app.close();
     fs.rmSync(dataDir, { recursive: true, force: true });
