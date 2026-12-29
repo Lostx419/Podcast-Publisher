@@ -261,3 +261,57 @@ test('settings payload accepts the form element used by save and OAuth buttons',
   assert.equal(payload.platforms.youtube.client_secret, 'client-secret');
   assert.equal(payload.platforms.youtube.enabled, true);
 });
+
+test('unsaved episode form drafts survive media refreshes and cover recrop cancellation', () => {
+  const source = fs.readFileSync(new URL('../public/app.js', import.meta.url), 'utf8');
+  const start = source.indexOf('function mergeEpisodeFormDraft(');
+  const end = source.indexOf('\nasync function saveEpisodeForm', start);
+  assert.ok(start >= 0 && end > start, 'episode draft helpers not found');
+  const snippet = source.slice(start, end);
+  const draft = {
+    title: '尚未保存的新标题',
+    description: '尚未保存的新简介\n00:00 开场',
+    platforms: ['bilibili', 'youtube'],
+    publish_mode: 'scheduled',
+    publish_at: '2026-12-23T04:00:00.000Z',
+    privacy: 'private',
+    ai_generated: true,
+    tags: ['测试', '播客'],
+  };
+  let hasEpisodeForm = true;
+  const $ = (selector) => (selector === '#title-input' && hasEpisodeForm ? {} : null);
+  const preserveEpisodeFormDraft = new Function('$', 'collectEpisodeForm', `${snippet}; return preserveEpisodeFormDraft;`)($, () => draft);
+  const refreshed = {
+    id: '7',
+    description: '服务器中的旧简介',
+    meta: {
+      title: '服务器中的旧标题',
+      platforms: ['xiaoyuzhou'],
+      publish_mode: 'draft_then_confirm',
+      publish_at: null,
+      privacy: 'public',
+      ai_generated: false,
+      tags: ['旧标签'],
+      cover_square: { cx: 0.5, cy: 0.5, side: 1 },
+    },
+    media: { cover: { width: 1920, height: 1080 }, cover_design: { templateId: 'four-grid' } },
+    files: { cover: { exists: true } },
+  };
+
+  const merged = preserveEpisodeFormDraft(refreshed);
+  assert.equal(merged.meta.title, draft.title);
+  assert.equal(merged.description, draft.description);
+  assert.deepEqual(merged.meta.platforms, draft.platforms);
+  assert.equal(merged.meta.publish_mode, draft.publish_mode);
+  assert.equal(merged.meta.publish_at, draft.publish_at);
+  assert.equal(merged.meta.privacy, draft.privacy);
+  assert.equal(merged.meta.ai_generated, draft.ai_generated);
+  assert.deepEqual(merged.meta.tags, draft.tags);
+  assert.deepEqual(merged.media, refreshed.media);
+  assert.deepEqual(merged.files, refreshed.files);
+  assert.deepEqual(merged.meta.cover_square, refreshed.meta.cover_square);
+  assert.deepEqual(refreshed.meta.tags, ['旧标签']);
+  hasEpisodeForm = false;
+  assert.equal(preserveEpisodeFormDraft(refreshed), refreshed);
+  assert.match(source, /if \(state\.renderedEpisodeId === state\.episode\.id\) state\.episode = preserveEpisodeFormDraft\(state\.episode\);/);
+});

@@ -12,6 +12,7 @@ const state = {
   bootstrap: null,
   view: 'home',
   episode: null,
+  renderedEpisodeId: null,
   validation: null,
   activeJob: null,
   jobTimer: null,
@@ -620,6 +621,8 @@ function mediaInfoText(episode) {
 }
 
 function renderEpisode() {
+  if (state.renderedEpisodeId === state.episode.id) state.episode = preserveEpisodeFormDraft(state.episode);
+  state.renderedEpisodeId = state.episode.id;
   revokePreviewUrls();
   const episode = state.episode;
   const meta = episode.meta;
@@ -1021,6 +1024,34 @@ function collectEpisodeForm() {
   };
 }
 
+function mergeEpisodeFormDraft(episode, draft) {
+  if (!draft) return episode;
+  return {
+    ...episode,
+    description: draft.description,
+    meta: {
+      ...episode.meta,
+      title: draft.title,
+      platforms: draft.platforms,
+      publish_mode: draft.publish_mode,
+      publish_at: draft.publish_at,
+      privacy: draft.privacy,
+      ai_generated: draft.ai_generated,
+      tags: draft.tags,
+    },
+  };
+}
+
+function preserveEpisodeFormDraft(episode) {
+  return mergeEpisodeFormDraft(episode, $('#title-input') ? collectEpisodeForm() : null);
+}
+
+function applyEpisodeDraftUpdate(episode) {
+  state.episode = preserveEpisodeFormDraft(episode);
+  state.validation = null;
+  return state.episode;
+}
+
 async function saveEpisodeForm(silent = false) {
   try {
     const data = await api(`/api/episodes/${encodeURIComponent(state.episode.id)}`, { method: 'PUT', body: collectEpisodeForm() });
@@ -1094,8 +1125,7 @@ async function uploadAudio(file) {
     const data = await uploadRaw(`/api/episodes/${encodeURIComponent(state.episode.id)}/audio?${query}`, file, {}, (ratio) => {
       if (progress) $('span', progress).style.width = `${Math.max(2, Math.round(ratio * 100))}%`;
     });
-    state.episode = data.episode;
-    state.validation = null;
+    applyEpisodeDraftUpdate(data.episode);
     renderEpisode();
     toast('音频已上传', 'success');
   } catch (err) {
@@ -1143,11 +1173,9 @@ async function generateSingleMaster(file) {
 async function uploadMasterAndDesign(blob, design, onProgress = null) {
   const query = new URLSearchParams({ name: 'cover-master.jpg' });
   const uploaded = await uploadRaw(`/api/episodes/${encodeURIComponent(state.episode.id)}/cover?${query}`, blob, {}, onProgress);
-  state.episode = uploaded.episode;
-  state.validation = null;
+  applyEpisodeDraftUpdate(uploaded.episode);
   const saved = await api(`/api/episodes/${encodeURIComponent(state.episode.id)}/cover-design`, { method: 'PUT', body: design });
-  state.episode = saved.episode;
-  state.validation = null;
+  applyEpisodeDraftUpdate(saved.episode);
   return state.episode;
 }
 
@@ -1329,8 +1357,7 @@ async function confirmCropUpload() {
       imageWidth: String(crop.img.naturalWidth), imageHeight: String(crop.img.naturalHeight),
     });
     const data = await uploadRaw(`/api/episodes/${encodeURIComponent(state.episode.id)}/cover-square?${query}`, blob, {});
-    state.episode = data.episode;
-    state.validation = null;
+    applyEpisodeDraftUpdate(data.episode);
     closeModal();
     renderEpisode();
     toast('方形封面已确认', 'success');
@@ -1404,7 +1431,7 @@ function startJobPolling(jobId) {
         const message = job.status === 'completed' ? '浏览器任务完成' : job.status === 'partial' ? '部分平台完成，请查看失败原因' : '任务失败，请查看错误';
         toast(message, job.status === 'completed' ? 'success' : 'error');
         const refreshed = await api(`/api/episodes/${encodeURIComponent(state.episode.id)}`);
-        state.episode = refreshed.episode;
+        applyEpisodeDraftUpdate(refreshed.episode);
         await loadEpisodeListQuietly();
         if (state.view === 'episode' && state.episode.id === job.episodeId) {
           renderEpisode();
