@@ -291,12 +291,16 @@ export function buildYoutubeVideoMetadata({ show, episode }) {
     privacyStatus: cfg.privacyStatus,
     selfDeclaredMadeForKids: cfg.madeForKids,
   };
-  if (episode.meta?.publish_mode === 'scheduled' && episode.meta?.publish_at) {
-    const timestamp = Date.parse(episode.meta.publish_at);
-    if (Number.isFinite(timestamp)) {
-      status.privacyStatus = 'private';
-      status.publishAt = new Date(timestamp).toISOString();
+  if (episode.meta?.publish_mode === 'scheduled') {
+    const timestamp = Date.parse(episode.meta?.publish_at || '');
+    if (!Number.isFinite(timestamp)) {
+      throw new YoutubeApiError('YOUTUBE_PUBLISH_AT_INVALID', '定时发布缺少有效时间，已停止上传以避免误立即发布。');
     }
+    if (timestamp <= Date.now()) {
+      throw new YoutubeApiError('YOUTUBE_PUBLISH_AT_PAST', '定时发布时间已经过去，请重新设置后再上传。');
+    }
+    status.privacyStatus = 'private';
+    status.publishAt = new Date(timestamp).toISOString();
   }
   return { snippet, status };
 }

@@ -134,6 +134,29 @@ credentials\youtube-token.json  YouTube OAuth Token（仅本机）
 
 网页登录状态保存在数据目录的 `browser-profile` 中，YouTube 的 OAuth Token 保存在 `credentials` 中。关闭程序不会退出登录；平台会话过期、OAuth 被撤销或触发验证码时才需要重新登录/授权。
 
+### YouTube OAuth + Data API 详细配置
+
+1. 打开 [Google Cloud Console](https://console.cloud.google.com/)，新建一个只供自己使用的项目。
+2. 进入 **APIs & Services → Library**，搜索并启用 **YouTube Data API v3**。
+3. 配置 OAuth 同意屏幕（新版控制台可能叫 **Google Auth Platform**）：
+   - User type 选择 **External**。
+   - 填写应用名称、支持邮箱和开发者邮箱；应用名称可以写 `Podcast Publisher`。
+   - 在 **Audience / Test users** 中加入自己的 Google 账号。
+   - 如果控制台要求配置 Data Access，加入 `https://www.googleapis.com/auth/youtube.upload` 和 `https://www.googleapis.com/auth/youtube`。程序发起授权时会自动请求这两个 Scope。
+4. 进入 **Credentials → Create credentials → OAuth client ID**，类型选择 **Web application**。
+   - 在 **Authorized redirect URIs** 中粘贴本工具设置页显示的地址，默认是 `http://127.0.0.1:4173/api/youtube/oauth/callback`。
+   - 如果工具因端口占用运行在 4174 等端口，以设置页当时显示的地址为准，并把这个完整地址原样加入 Google Cloud。
+5. 回到本工具设置页，填写 `client_id` 和 `client_secret`，保存后点击“授权 YouTube”。
+6. 在 Google 登录页选择频道并同意两个权限。若登录的是 Brand Account，请选择真正拥有视频和播放列表的那个频道。
+7. 回调页显示“YouTube 授权完成”后返回工具，点击“检查全部平台状态”，看到“已授权”即可。
+
+注意：
+
+- OAuth 同意屏幕处于 **Testing** 时，外部应用的 Refresh Token 可能只有 7 天有效期；到期后重新点一次“授权 YouTube”即可。只想个人本机使用时，不必一开始就折腾应用审核。
+- 只要 Client ID 来自你自己的 Google Cloud 项目，Google 的“未验证应用”提示可以在确认项目归属后继续。
+- YouTube Data API 默认配额通常是每天 10,000 units。上传视频约消耗 1,600 units，设置缩略图和加入播放列表还会额外消耗少量配额。
+- `client_secret` 保存在本机 `show.json`，授权 Token 保存在 `credentials/youtube-token.json`；两者都不应上传到 GitHub，也不会进入故障包。
+
 
 ## 每一期怎么用
 
@@ -171,7 +194,8 @@ credentials\youtube-token.json  YouTube OAuth Token（仅本机）
 说明：
 
 - YouTube 使用 OAuth 2.0 + YouTube Data API v3，`prepare` 不会上传视频；只有执行正式发布才会调用 `videos.insert`、缩略图接口和 `playlistItems.insert`。
-- YouTube 的发布可见性由设置页控制；定时发布会按 API 规则先设为私密并写入 `publishAt`。缩略图或播放列表附加步骤失败时，视频本身已上传，任务会保留视频链接并把失败项列为警告，避免重复上传。
+- YouTube 的发布可见性由设置页控制；定时发布会按 API 规则先设为私密并写入 UTC `publishAt`，到点后由 YouTube 自动公开。若上传时定时信息缺失、无效或已经过期，程序会停止上传，避免误立即公开发布。缩略图或播放列表附加步骤失败时，视频本身已上传，任务会保留视频链接并把失败项列为警告，避免重复上传。
+- 当前自动定时发布只支持 YouTube；小宇宙、喜马拉雅、网易云音乐和 Bilibili 遇到定时任务时使用“准备 / 预检”，再由你在平台后台完成定时或提交。
 - 如果为 Bilibili 配置了合集，适配器只在页面出现唯一精确匹配时选择；匹配不到或有多个同名项时不会盲选。话题复用每期标签，并且只接受完全匹配的候选项。
 - 喜马拉雅当前页面使用跨域 iframe，适配器会等待 `www.ximalaya.com` 上传表单出现。
 - 小宇宙不同托管模式的后台页面可能不同；如果页面没有出现预期的音频或标题输入框，任务会停止并记录错误。

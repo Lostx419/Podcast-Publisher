@@ -155,3 +155,53 @@ test('validation can target only the selected platform subset', () => {
     assert.ok(!result.issues.some((issue) => issue.code === 'COVER_SQUARE_MISSING'));
   } finally { fs.rmSync(dir, { recursive: true, force: true }); }
 });
+
+test('scheduled publishing requires a future timestamp with a timezone', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'pp-validation-schedule-'));
+  try {
+    ensureDataDirs(dir);
+    const episode = createEpisode(dir, '105');
+    const future = new Date(Date.now() + 2 * 60 * 60 * 1000).toISOString();
+    saveEpisode(dir, '105', {
+      title: '定时发布测试',
+      description: '定时发布简介',
+      platforms: ['youtube'],
+      publish_mode: 'scheduled',
+      publish_at: future,
+      privacy: 'public',
+      ai_generated: false,
+    });
+    const audioPath = path.join(episode.dir, 'audio.wav');
+    fs.writeFileSync(audioPath, wavBuffer(2));
+    setEpisodeAudio(dir, '105', 'audio.wav', { name: 'audio.wav', sizeBytes: fs.statSync(audioPath).size, durationSec: 2 });
+    const coverPath = path.join(episode.dir, 'cover.png');
+    fs.writeFileSync(coverPath, pngBuffer(1920, 1080));
+    setEpisodeCover(dir, '105', 'cover.png', { width: 1920, height: 1080, sha256: sha256File(coverPath) });
+    fs.writeFileSync(path.join(episode.dir, 'video.mp4'), Buffer.from('fake-mp4-for-schedule-validation'));
+    const audioStat = fs.statSync(audioPath);
+    const coverStat = fs.statSync(coverPath);
+    fs.writeFileSync(path.join(episode.dir, 'video.json'), JSON.stringify({
+      version: 1,
+      generatedAt: new Date().toISOString(),
+      file: 'video.mp4',
+      sourceAudio: { sizeBytes: audioStat.size, mtimeMs: Math.trunc(audioStat.mtimeMs) },
+      sourceCover: { sizeBytes: coverStat.size, mtimeMs: Math.trunc(coverStat.mtimeMs) },
+      actual: { width: 1280, height: 720, durationSec: 2, totalBitrateBps: 210000 },
+    }, null, 2));
+
+    let result = validateEpisode(dir, '105', { platforms: ['youtube'] });
+    assert.equal(result.ok, true, JSON.stringify(result.issues, null, 2));
+
+    saveEpisode(dir, '105', { publish_at: null });
+    result = validateEpisode(dir, '105', { platforms: ['youtube'] });
+    assert.ok(result.issues.some((issue) => issue.code === 'PUBLISH_AT_REQUIRED'));
+
+    saveEpisode(dir, '105', { publish_at: '2020-01-01T00:00:00.000Z' });
+    result = validateEpisode(dir, '105', { platforms: ['youtube'] });
+    assert.ok(result.issues.some((issue) => issue.code === 'PUBLISH_AT_PAST'));
+
+    saveEpisode(dir, '105', { publish_at: '2030-01-02T00:00:00+08:00' });
+    result = validateEpisode(dir, '105', { platforms: ['youtube'] });
+    assert.equal(result.ok, true, JSON.stringify(result.issues, null, 2));
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+});

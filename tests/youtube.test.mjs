@@ -5,7 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { ensureDataDirs } from '../src/paths.mjs';
 import {
-  YOUTUBE_SCOPE, createPkcePair, createYoutubeAuthorizationUrl, getYoutubeAuthStatus,
+  YOUTUBE_SCOPE, buildYoutubeVideoMetadata, createPkcePair, createYoutubeAuthorizationUrl, getYoutubeAuthStatus,
   publishYoutubeVideo, readYoutubeToken, refreshYoutubeToken, writeYoutubeToken,
 } from '../src/youtube-api.mjs';
 
@@ -217,4 +217,43 @@ test('youtube upload requires an existing OAuth token', async () => {
       (err) => err.code === 'YOUTUBE_AUTH_REQUIRED',
     );
   } finally { fs.rmSync(fixture.dataDir, { recursive: true, force: true }); }
+});
+
+
+test('youtube scheduled metadata forces private, normalizes timezone, and fails closed', () => {
+  const show = youtubeShow({ privacy_status: 'public' });
+  const scheduled = buildYoutubeVideoMetadata({
+    show,
+    episode: {
+      meta: { title: '定时测试', tags: [], publish_mode: 'scheduled', publish_at: '2030-01-02T00:00:00+08:00' },
+      description: '简介',
+    },
+  });
+  assert.equal(scheduled.status.privacyStatus, 'private');
+  assert.equal(scheduled.status.publishAt, '2030-01-01T16:00:00.000Z');
+
+  const immediate = buildYoutubeVideoMetadata({
+    show,
+    episode: {
+      meta: { title: '立即发布测试', tags: [], publish_mode: 'immediate', publish_at: '2030-01-02T00:00:00+08:00' },
+      description: '简介',
+    },
+  });
+  assert.equal(immediate.status.privacyStatus, 'public');
+  assert.equal(Object.hasOwn(immediate.status, 'publishAt'), false);
+
+  assert.throws(
+    () => buildYoutubeVideoMetadata({
+      show,
+      episode: { meta: { title: '缺时间', tags: [], publish_mode: 'scheduled' }, description: '简介' },
+    }),
+    (err) => err.code === 'YOUTUBE_PUBLISH_AT_INVALID',
+  );
+  assert.throws(
+    () => buildYoutubeVideoMetadata({
+      show,
+      episode: { meta: { title: '过去时间', tags: [], publish_mode: 'scheduled', publish_at: '2020-01-01T00:00:00.000Z' }, description: '简介' },
+    }),
+    (err) => err.code === 'YOUTUBE_PUBLISH_AT_PAST',
+  );
 });
