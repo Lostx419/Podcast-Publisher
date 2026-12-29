@@ -1,0 +1,17 @@
+{
+  "name": "podcast-publisher",
+  "version": "0.1.0",
+  "description": "A lightweight local web workbench for publishing podcast episodes to Xiaoyuzhou, Ximalaya, and NetEase Cloud Music.",
+  "type": "module",
+  "private": true,
+  "scripts": {
+    "start": "node server.mjs",
+    "test": "node --test",
+    "validate": "node bin/podcast-publisher.mjs validate",
+    "bundle": "node bin/podcast-publisher.mjs bundle"
+  },
+  "engines": {
+    "node": ">=22"
+  },
+  "license": "MIT"
+}

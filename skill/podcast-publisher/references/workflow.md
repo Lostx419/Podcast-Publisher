@@ -1,0 +1,34 @@
+# Workflow reference
+
+## Typical commands
+
+```sh
+node bin/podcast-publisher.mjs doctor
+node bin/podcast-publisher.mjs new --id 101
+node bin/podcast-publisher.mjs validate --id 101 --json
+node bin/podcast-publisher.mjs prepare --id 101 --platforms xiaoyuzhou,ximalaya,netease
+node bin/podcast-publisher.mjs bundle --id 101
+```
+
+To be certain the folder is the repository root, check that `package.json`, `server.mjs`, and `bin/podcast-publisher.mjs` are present.
+
+## Episode files
+
+```text
+episodes/101/episode.md
+episodes/101/audio.m4a
+episodes/101/cover.jpg
+episodes/101/cover-square.jpg
+episodes/101/media.json
+state/101.json
+```
+
+Frontmatter values use JSON syntax. The description is plain text below the second `---`. Timeline lines starting with `HH:MM:SS` or `MM:SS` are checked for format, ordering, and audio duration. The validator never rewrites them.
+
+## Browser login
+
+The dedicated browser profile is stored under `<data-dir>/browser-profile`. The user must log in manually in that window. Do not copy a normal Chrome profile into it.
+
+## Failure bundle
+
+The bundle contains sanitized logs and metadata, not credentials or browser profile files. Optional screenshots may contain page content; only include them when the user agrees.

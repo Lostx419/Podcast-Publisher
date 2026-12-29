@@ -1,0 +1,7 @@
+interface:
+  display_name: "播客发布台"
+  short_description: "本机网页与命令行结合的播客多平台校验、准备和发布工作台"
+  brand_color: "#2563EB"
+  default_prompt: "Use $podcast-publisher to validate and prepare the next podcast episode. Do not publish without explicit confirmation."
+policy:
+  allow_implicit_invocation: true

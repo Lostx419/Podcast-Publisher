@@ -1,0 +1,89 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { createPublisherApp } from '../src/app.mjs';
+
+function wavBuffer(seconds = 2, sampleRate = 8000) {
+  const dataSize = sampleRate * 2 * seconds;
+  const b = Buffer.alloc(44 + dataSize);
+  b.write('RIFF', 0, 'ascii'); b.writeUInt32LE(36 + dataSize, 4); b.write('WAVE', 8, 'ascii');
+  b.write('fmt ', 12, 'ascii'); b.writeUInt32LE(16, 16); b.writeUInt16LE(1, 20); b.writeUInt16LE(1, 22);
+  b.writeUInt32LE(sampleRate, 24); b.writeUInt32LE(sampleRate * 2, 28); b.writeUInt16LE(2, 32); b.writeUInt16LE(16, 34);
+  b.write('data', 36, 'ascii'); b.writeUInt32LE(dataSize, 40);
+  return b;
+}
+
+function pngBuffer(width, height) {
+  const signature = Buffer.from([137,80,78,71,13,10,26,10]);
+  const ihdr = Buffer.alloc(25);
+  ihdr.writeUInt32BE(13, 0); ihdr.write('IHDR', 4, 'ascii'); ihdr.writeUInt32BE(width, 8); ihdr.writeUInt32BE(height, 12);
+  ihdr[16] = 8; ihdr[17] = 2;
+  const iend = Buffer.from([0,0,0,0,73,69,78,68,174,66,96,130]);
+  return Buffer.concat([signature, ihdr, iend]);
+}
+
+test('local web API creates, validates, and exports an episode', async () => {
+  const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'pp-app-'));
+  const app = createPublisherApp({ port: 0, dataDir });
+  const address = await app.listen(0, '127.0.0.1');
+  const base = address.url;
+  try {
+    const page = await fetch(base + '/');
+    assert.equal(page.status, 200);
+    const html = await page.text();
+    const token = html.match(/name="publisher-token" content="([^"]+)"/)?.[1];
+    assert.ok(token);
+    const headers = { 'x-publisher-token': token };
+
+    let response = await fetch(base + '/api/bootstrap', { headers });
+    assert.equal(response.status, 200);
+    const bootstrap = await response.json();
+    assert.equal(bootstrap.show.name, '我的播客');
+
+    response = await fetch(base + '/api/episodes', { method: 'POST', headers: { ...headers, 'content-type': 'application/json' }, body: '{}' });
+    assert.equal(response.status, 201);
+    const created = (await response.json()).episode;
+    assert.equal(created.id, '1');
+
+    response = await fetch(base + '/api/episodes/1', {
+      method: 'PUT',
+      headers: { ...headers, 'content-type': 'application/json' },
+      body: JSON.stringify({ title: '测试节目', description: '测试简介\n00:00 开场\n00:01 结束', platforms: ['xiaoyuzhou', 'ximalaya', 'netease'], publish_mode: 'draft_then_confirm', privacy: 'public', ai_generated: false }),
+    });
+    assert.equal(response.status, 200);
+
+    response = await fetch(base + '/api/episodes/1/audio?name=audio.wav&duration=2', { method: 'POST', headers, body: wavBuffer(2) });
+    assert.equal(response.status, 200, await response.clone().text());
+    assert.equal((await response.json()).media.durationSec, 2);
+
+    response = await fetch(base + '/api/episodes/1/cover?name=cover.png', { method: 'POST', headers, body: pngBuffer(1920, 1080) });
+    assert.equal(response.status, 200, await response.clone().text());
+    assert.equal((await response.json()).cover.needsCrop, true);
+
+    response = await fetch(base + '/api/episodes/1/cover-square?cx=0.5&cy=0.5&side=1&imageWidth=1920&imageHeight=1080', { method: 'POST', headers, body: pngBuffer(1080, 1080) });
+    assert.equal(response.status, 200, await response.clone().text());
+
+    response = await fetch(base + '/api/episodes/1/validate', { method: 'POST', headers, body: '{}' });
+    assert.equal(response.status, 200);
+    const validation = (await response.json()).validation;
+    assert.equal(validation.ok, true, JSON.stringify(validation.issues, null, 2));
+
+    response = await fetch(base + '/api/support-bundle', { method: 'POST', headers: { ...headers, 'content-type': 'application/json' }, body: JSON.stringify({ episodeId: '1' }) });
+    assert.equal(response.status, 200);
+    const bundle = await response.json();
+    assert.ok(bundle.filename.endsWith('.zip'));
+    assert.ok(bundle.entries.includes('manifest.json'));
+    assert.ok(bundle.entries.includes('events.json'));
+
+    const zip = await fetch(base + bundle.downloadPath, { headers });
+    assert.equal(zip.status, 200);
+    const bytes = Buffer.from(await zip.arrayBuffer());
+    assert.equal(bytes.subarray(0, 2).toString('ascii'), 'PK');
+    assert.ok(!bytes.includes(Buffer.from(token)));
+  } finally {
+    await app.close();
+    fs.rmSync(dataDir, { recursive: true, force: true });
+  }
+});

@@ -1,0 +1,52 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="publisher-token" content="__PUBLISHER_TOKEN__">
+  <title>播客发布台</title>
+  <link rel="stylesheet" href="/styles.css">
+</head>
+<body>
+  <div id="app">
+    <aside class="sidebar">
+      <div class="brand">
+        <div class="brand-mark">播</div>
+        <div>
+          <strong>播客发布台</strong>
+          <span>本机运行 · 数据不上传</span>
+        </div>
+      </div>
+      <div class="sidebar-actions">
+        <button class="button primary" id="new-episode-button">新建一期</button>
+        <button class="button ghost" id="home-button">全部节目</button>
+      </div>
+      <div class="nav-section-label">节目</div>
+      <div id="episode-list" class="episode-list"></div>
+      <div class="sidebar-footer">
+        <button class="nav-button" data-view="settings">节目与平台设置</button>
+        <button class="nav-button" data-view="diagnostics">登录与错误日志</button>
+        <div id="data-dir-label" class="data-dir"></div>
+      </div>
+    </aside>
+    <main class="main">
+      <header class="topbar">
+        <div>
+          <div id="show-name" class="show-name">我的播客</div>
+          <div id="breadcrumb" class="breadcrumb">全部节目</div>
+        </div>
+        <div class="topbar-status">
+          <span id="browser-pill" class="pill muted">浏览器未启动</span>
+          <button id="quick-help-button" class="button ghost small">使用说明</button>
+        </div>
+      </header>
+      <div id="main-content" class="content">
+        <div class="loading">正在加载…</div>
+      </div>
+    </main>
+  </div>
+  <div id="modal-root"></div>
+  <div id="toast-root" class="toast-root"></div>
+  <script type="module" src="/app.js"></script>
+</body>
+</html>

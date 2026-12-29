@@ -1,0 +1,440 @@
+import http from 'node:http';
+import fs from 'node:fs';
+import path from 'node:path';
+import crypto from 'node:crypto';
+import os from 'node:os';
+import { spawnSync } from 'node:child_process';
+import { Readable } from 'node:stream';
+import { fileURLToPath } from 'node:url';
+import { ensureDataDirs, resolveInside, safeFileName } from './paths.mjs';
+import {
+  loadShow, saveShow, listEpisodes, createEpisode, readEpisode, saveEpisode,
+  setEpisodeAudio, setEpisodeCover, setEpisodeSquareCover, readMediaInfo,
+  updatePlatformState, readState,
+} from './store.mjs';
+import { validateEpisode } from './validation.mjs';
+import { mediaInfoPath } from './store.mjs';
+import { probeAudio, readImageDimensions, sha256File, humanBytes, formatDuration } from './media.mjs';
+import { buildSupportBundle, logEvent, readRecentEvents, cliVersion } from './logs.mjs';
+import { BrowserManager } from './browser.mjs';
+import { ADAPTERS, PLATFORM_META } from './adapters/index.mjs';
+import { JobManager } from './jobs.mjs';
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const PUBLIC_DIR = path.resolve(__dirname, '..', 'public');
+
+const MIME = {
+  '.html': 'text/html; charset=utf-8',
+  '.js': 'text/javascript; charset=utf-8',
+  '.css': 'text/css; charset=utf-8',
+  '.json': 'application/json; charset=utf-8',
+  '.png': 'image/png',
+  '.jpg': 'image/jpeg',
+  '.jpeg': 'image/jpeg',
+  '.svg': 'image/svg+xml',
+};
+
+function json(res, status, body) {
+  const data = Buffer.from(JSON.stringify(body, null, 2));
+  res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8', 'Content-Length': data.length, 'Cache-Control': 'no-store' });
+  res.end(data);
+}
+
+function textResponse(res, status, body, contentType = 'text/plain; charset=utf-8') {
+  const data = Buffer.from(String(body));
+  res.writeHead(status, { 'Content-Type': contentType, 'Content-Length': data.length, 'Cache-Control': 'no-store' });
+  res.end(data);
+}
+
+function tokenMatches(actual, expected) {
+  if (typeof actual !== 'string' || actual.length !== expected.length) return false;
+  try { return crypto.timingSafeEqual(Buffer.from(actual), Buffer.from(expected)); }
+  catch { return false; }
+}
+
+async function readJsonBody(req, limit = 2 * 1024 * 1024) {
+  const chunks = [];
+  let size = 0;
+  for await (const chunk of req) {
+    size += chunk.length;
+    if (size > limit) { const error = new Error('请求内容过大。'); error.statusCode = 413; throw error; }
+    chunks.push(chunk);
+  }
+  if (!chunks.length) return {};
+  try { return JSON.parse(Buffer.concat(chunks).toString('utf8').replace(/^\uFEFF/, '')); }
+  catch { const error = new Error('JSON 格式无效。'); error.statusCode = 400; throw error; }
+}
+
+async function saveRawUpload(req, destination, maxBytes) {
+  const declared = Number(req.headers['content-length']);
+  if (Number.isFinite(declared) && declared > maxBytes) {
+    const error = new Error(`文件超过上限 ${humanBytes(maxBytes)}。`);
+    error.statusCode = 413;
+    throw error;
+  }
+  await fs.promises.mkdir(path.dirname(destination), { recursive: true });
+  const temp = `${destination}.uploading-${crypto.randomBytes(4).toString('hex')}`;
+  const stream = fs.createWriteStream(temp);
+  let size = 0;
+  try {
+    for await (const chunk of req) {
+      size += chunk.length;
+      if (size > maxBytes) {
+        const error = new Error(`文件超过上限 ${humanBytes(maxBytes)}。`);
+        error.statusCode = 413;
+        throw error;
+      }
+      if (!stream.write(chunk)) await new Promise((resolve) => stream.once('drain', resolve));
+    }
+    await new Promise((resolve, reject) => stream.end((err) => err ? reject(err) : resolve()));
+    await fs.promises.rename(temp, destination);
+    return size;
+  } catch (err) {
+    try { stream.destroy(); } catch {}
+    try { await fs.promises.rm(temp, { force: true }); } catch {}
+    throw err;
+  }
+}
+
+function resolveEpisodeFile(episode, value) {
+  if (!value) return null;
+  return path.isAbsolute(value) ? value : path.resolve(episode.dir, value);
+}
+
+function publicEpisode(dataDir, id) {
+  const episode = readEpisode(dataDir, id);
+  if (!episode) return null;
+  const audioPath = resolveEpisodeFile(episode, episode.meta.audio);
+  const coverPath = resolveEpisodeFile(episode, episode.meta.cover);
+  const squarePath = resolveEpisodeFile(episode, episode.meta.cover_square);
+  return {
+    id: episode.id,
+    meta: episode.meta,
+    description: episode.description,
+    state: episode.state,
+    media: episode.media,
+    files: {
+      audio: audioPath ? { path: audioPath, exists: fs.existsSync(audioPath), name: path.basename(audioPath) } : null,
+      cover: coverPath ? { path: coverPath, exists: fs.existsSync(coverPath), name: path.basename(coverPath) } : null,
+      square: squarePath ? { path: squarePath, exists: fs.existsSync(squarePath), name: path.basename(squarePath) } : null,
+    },
+    lastJobs: [],
+  };
+}
+
+function parseCropQuery(url) {
+  const number = (name) => Number(url.searchParams.get(name));
+  return {
+    cx: number('cx'),
+    cy: number('cy'),
+    side: number('side'),
+    imageWidth: number('imageWidth'),
+    imageHeight: number('imageHeight'),
+  };
+}
+
+export function createPublisherApp(options = {}) {
+  const dataDir = ensureDataDirs(options.dataDir || path.resolve(process.cwd(), '.data'));
+  const host = options.host || '127.0.0.1';
+  const headless = Boolean(options.headlessBrowser);
+  const token = crypto.randomBytes(24).toString('base64url');
+  const browser = new BrowserManager(dataDir, { headless });
+  const jobs = new JobManager({ dataDir, browser, headless });
+  let actualPort = options.port ?? 4173;
+
+  const server = http.createServer(async (req, res) => {
+    try {
+      const remote = req.socket.remoteAddress || '';
+      if (!['127.0.0.1', '::1', '::ffff:127.0.0.1'].includes(remote)) return json(res, 403, { error: '仅允许本机访问。' });
+      const hostHeader = String(req.headers.host || '');
+      if (!/^(localhost|127\.0\.0\.1|\[::1\])(:\d+)?$/i.test(hostHeader)) return json(res, 403, { error: '无效的 Host。' });
+      const url = new URL(req.url, `http://${hostHeader || `127.0.0.1:${actualPort}`}`);
+      const pathname = decodeURIComponent(url.pathname);
+
+      if (req.method === 'GET' && pathname === '/') {
+        const file = path.join(PUBLIC_DIR, 'index.html');
+        let html = fs.readFileSync(file, 'utf8').replace('__PUBLISHER_TOKEN__', token);
+        res.writeHead(200, {
+          'Content-Type': MIME['.html'],
+          'Cache-Control': 'no-store',
+          'Content-Security-Policy': "default-src 'self'; img-src 'self' blob: data:; style-src 'self' 'unsafe-inline'; script-src 'self'; connect-src 'self'; frame-ancestors 'none'",
+          'X-Content-Type-Options': 'nosniff',
+          'Referrer-Policy': 'no-referrer',
+        });
+        return res.end(html);
+      }
+
+      if ((req.method === 'GET' || req.method === 'HEAD') && ['/app.js', '/styles.css'].includes(pathname)) {
+        const file = path.join(PUBLIC_DIR, pathname.slice(1));
+        if (!fs.existsSync(file)) return textResponse(res, 404, 'Not found');
+        const data = fs.readFileSync(file);
+        res.writeHead(200, { 'Content-Type': MIME[path.extname(file)] || 'application/octet-stream', 'Content-Length': data.length, 'Cache-Control': 'no-store' });
+        return res.end(req.method === 'HEAD' ? undefined : data);
+      }
+
+      if (!pathname.startsWith('/api/')) return textResponse(res, 404, 'Not found');
+      if (!tokenMatches(String(req.headers['x-publisher-token'] || ''), token)) return json(res, 403, { error: '无效的本地访问令牌。' });
+
+      if (req.method === 'GET' && pathname === '/api/bootstrap') {
+        const show = loadShow(dataDir);
+        const browserStatus = await browser.status();
+        const hasFfprobe = !spawnSync('ffprobe', ['-version'], { windowsHide: true, stdio: 'ignore' }).error;
+        return json(res, 200, {
+          version: cliVersion(),
+          dataDir,
+          platform: { os: process.platform, arch: process.arch, node: process.version, hasFfprobe, timezone: Intl.DateTimeFormat().resolvedOptions().timeZone },
+          show,
+          episodes: listEpisodes(dataDir),
+          platforms: PLATFORM_META,
+          browser: browserStatus,
+          jobs: jobs.list().slice(0, 10),
+          recentEvents: readRecentEvents(dataDir, { limit: 100 }),
+        });
+      }
+
+      if (pathname === '/api/show' && req.method === 'POST') {
+        const body = await readJsonBody(req);
+        const show = saveShow(dataDir, body);
+        logEvent(dataDir, { level: 'info', scope: 'settings', message: 'Show settings updated' });
+        return json(res, 200, { show });
+      }
+
+      if (pathname === '/api/browser/start' && req.method === 'POST') {
+        const status = await browser.ensureRunning();
+        logEvent(dataDir, { level: 'info', scope: 'browser', message: 'Dedicated browser started', browser: status.browser, port: status.port });
+        return json(res, 200, { browser: status });
+      }
+
+      if (pathname === '/api/browser/open' && req.method === 'POST') {
+        const body = await readJsonBody(req);
+        const platform = String(body.platform || '');
+        const adapter = ADAPTERS[platform];
+        if (!adapter) return json(res, 400, { error: '未知平台。' });
+        const targetUrl = platform === 'xiaoyuzhou' && body.useShowUrl
+          ? String(loadShow(dataDir).platforms?.xiaoyuzhou?.show_url || adapter.loginUrl)
+          : adapter.loginUrl;
+        const page = await browser.openPage(targetUrl, new RegExp(new URL(targetUrl).hostname.replace(/\./g, '\\.'), 'i'));
+        return json(res, 200, { ok: true, platform, url: targetUrl, pageId: page.id });
+      }
+
+      if (pathname === '/api/browser/check' && req.method === 'POST') {
+        const body = await readJsonBody(req);
+        const requested = body.platform ? [body.platform] : Object.keys(ADAPTERS);
+        const results = {};
+        for (const platform of requested) {
+          const adapter = ADAPTERS[platform];
+          if (!adapter) continue;
+          try {
+            const result = await adapter.checkLogin(browser, loadShow(dataDir));
+            results[platform] = { ok: true, loggedIn: Boolean(result.loggedIn), message: result.message, url: result.url };
+          } catch (err) {
+            results[platform] = { ok: false, loggedIn: false, message: err.message, code: err.code || 'CHECK_FAILED' };
+          }
+        }
+        return json(res, 200, { results, browser: await browser.status() });
+      }
+
+      if (pathname === '/api/support-bundle' && req.method === 'POST') {
+        const body = await readJsonBody(req);
+        const bundle = buildSupportBundle(dataDir, {
+          episodeId: body.episodeId ? String(body.episodeId) : null,
+          jobId: body.jobId ? String(body.jobId) : null,
+          includeScreenshots: Boolean(body.includeScreenshots),
+          browser: await browser.status(),
+        });
+        return json(res, 200, { ...bundle, downloadPath: `/api/support-download?file=${encodeURIComponent(bundle.filename)}` });
+      }
+
+      if (pathname === '/api/support-download' && req.method === 'GET') {
+        const name = safeFileName(url.searchParams.get('file') || '');
+        const file = resolveInside(dataDir, 'support', name);
+        if (!file.startsWith(path.join(dataDir, 'support') + path.sep) || !fs.existsSync(file)) return json(res, 404, { error: '找不到日志包。' });
+        const data = fs.readFileSync(file);
+        res.writeHead(200, {
+          'Content-Type': 'application/zip',
+          'Content-Disposition': `attachment; filename="${encodeURIComponent(name)}"`,
+          'Content-Length': data.length,
+        });
+        return res.end(data);
+      }
+
+      if (pathname === '/api/episodes' && req.method === 'POST') {
+        const body = await readJsonBody(req);
+        const episode = createEpisode(dataDir, body.id || undefined);
+        logEvent(dataDir, { level: 'info', scope: 'episode', message: 'Episode created', episodeId: episode.id });
+        return json(res, 201, { episode: publicEpisode(dataDir, episode.id) });
+      }
+
+      if (pathname === '/api/jobs' && req.method === 'GET') {
+        return json(res, 200, { jobs: jobs.list(url.searchParams.get('episodeId')) });
+      }
+
+      if (pathname === '/api/jobs' && req.method === 'POST') {
+        const body = await readJsonBody(req);
+        const job = await jobs.start({
+          episodeId: String(body.episodeId || ''),
+          action: body.action,
+          platforms: body.platforms,
+          confirmation: body.confirmation,
+        });
+        return json(res, 202, { job });
+      }
+
+      const episodeMatch = pathname.match(/^\/api\/episodes\/([^/]+)(?:\/([^/]+))?$/);
+      if (episodeMatch) {
+        const id = episodeMatch[1];
+        const action = episodeMatch[2] || '';
+        let episode = readEpisode(dataDir, id);
+        if (!episode) return json(res, 404, { error: `找不到第 ${id} 期节目。` });
+
+        if (req.method === 'GET' && action === 'media') {
+          const kind = String(url.searchParams.get('kind') || '');
+          const field = kind === 'cover' ? episode.meta.cover : kind === 'square' ? episode.meta.cover_square : kind === 'audio' ? episode.meta.audio : null;
+          if (!field) return json(res, 404, { error: '找不到对应的媒体文件。' });
+          const filePath = resolveEpisodeFile(episode, field);
+          if (!filePath || !fs.existsSync(filePath)) return json(res, 404, { error: '媒体文件不存在。' });
+          const data = fs.readFileSync(filePath);
+          res.writeHead(200, {
+            'Content-Type': MIME[path.extname(filePath).toLowerCase()] || 'application/octet-stream',
+            'Content-Length': data.length,
+            'Cache-Control': 'no-store',
+            'X-Content-Type-Options': 'nosniff',
+          });
+          return res.end(data);
+        }
+        if (req.method === 'GET' && !action) {
+          const result = publicEpisode(dataDir, id);
+          result.lastJobs = jobs.list(id).slice(0, 8);
+          return json(res, 200, { episode: result });
+        }
+
+        if (req.method === 'PUT' && !action) {
+          const body = await readJsonBody(req);
+          episode = saveEpisode(dataDir, id, body);
+          logEvent(dataDir, { level: 'info', scope: 'episode', message: 'Episode metadata saved', episodeId: id });
+          return json(res, 200, { episode: publicEpisode(dataDir, id) });
+        }
+
+        if (req.method === 'POST' && action === 'validate') {
+          const validation = validateEpisode(dataDir, id);
+          const state = readState(dataDir, id);
+          state.audio_sha256 = validation.media?.audio?.sha256 || state.audio_sha256 || '';
+          state.cover_sha256 = validation.coverSha256 || state.cover_sha256 || '';
+          state.validation = { ok: validation.ok, counts: validation.counts, checked_at: new Date().toISOString() };
+          fs.writeFileSync(resolveInside(dataDir, 'state', `${id}.json`), JSON.stringify(state, null, 2) + '\n', 'utf8');
+          return json(res, 200, { validation, episode: publicEpisode(dataDir, id) });
+        }
+
+        if (req.method === 'POST' && action === 'audio') {
+          const show = loadShow(dataDir);
+          const original = safeFileName(url.searchParams.get('name') || 'audio.bin', 'audio.bin');
+          const ext = path.extname(original).toLowerCase();
+          const allowed = show.validation?.allowed_audio_extensions || ['.mp3', '.m4a', '.wav'];
+          if (!allowed.includes(ext)) return json(res, 400, { error: `不支持的音频格式 ${ext || '(无扩展名)'}` });
+          const fileName = `audio${ext}`;
+          const destination = resolveInside(episode.dir, fileName);
+          const maxBytes = 1200 * 1024 * 1024;
+          const size = await saveRawUpload(req, destination, maxBytes);
+          if (size <= 0) return json(res, 400, { error: '音频文件为空。' });
+          const reportedDuration = Number(url.searchParams.get('duration'));
+          const info = probeAudio(destination, Number.isFinite(reportedDuration) && reportedDuration > 0 ? reportedDuration : null);
+          episode = setEpisodeAudio(dataDir, id, fileName, {
+            name: original,
+            sizeBytes: size,
+            durationSec: info.durationSec ?? null,
+            bitrateBps: info.bitrateBps ?? null,
+            codec: info.codec ?? null,
+            sampleRate: info.sampleRate ?? null,
+            channels: info.channels ?? null,
+            source: info.source || 'unknown',
+            reported_duration_sec: Number.isFinite(reportedDuration) && reportedDuration > 0 ? reportedDuration : null,
+          });
+          logEvent(dataDir, { level: 'info', scope: 'episode', message: 'Audio uploaded', episodeId: id, fileName, sizeBytes: size, durationSec: info.durationSec });
+          return json(res, 200, { episode: publicEpisode(dataDir, id), media: episode.media.audio });
+        }
+
+        if (req.method === 'POST' && action === 'cover') {
+          const show = loadShow(dataDir);
+          const original = safeFileName(url.searchParams.get('name') || 'cover.jpg', 'cover.jpg');
+          const ext = path.extname(original).toLowerCase();
+          const allowed = show.validation?.allowed_cover_extensions || ['.jpg', '.jpeg', '.png', '.webp', '.bmp'];
+          if (!allowed.includes(ext)) return json(res, 400, { error: `不支持的封面格式 ${ext || '(无扩展名)'}` });
+          const fileName = `cover${ext}`;
+          const destination = resolveInside(episode.dir, fileName);
+          const size = await saveRawUpload(req, destination, Math.max(30 * 1024 * 1024, Number(show.platforms?.netease?.limits?.cover_max_bytes) || 0));
+          const dims = readImageDimensions(destination);
+          if (!dims?.width || !dims?.height) return json(res, 400, { error: '无法读取图片尺寸，请使用 JPG、PNG、WebP 或 BMP。' });
+          const hash = sha256File(destination);
+          episode = setEpisodeCover(dataDir, id, fileName, { name: original, sizeBytes: size, width: dims.width, height: dims.height, format: dims.format, sha256: hash });
+          let crop = null;
+          if (dims.width === dims.height) {
+            const squarePath = resolveInside(episode.dir, 'cover-square.jpg');
+            if (ext === '.jpg' || ext === '.jpeg') await fs.promises.copyFile(destination, squarePath);
+            else return json(res, 200, { episode: publicEpisode(dataDir, id), cover: { width: dims.width, height: dims.height, square: true, needsCrop: false, needsSquareUpload: true } });
+            crop = { sourceSha256: hash, autoSquare: true, width: dims.width, height: dims.height, confirmedAt: new Date().toISOString() };
+            episode = setEpisodeSquareCover(dataDir, id, 'cover-square.jpg', crop);
+          }
+          logEvent(dataDir, { level: 'info', scope: 'episode', message: 'Cover uploaded', episodeId: id, width: dims.width, height: dims.height, sizeBytes: size });
+          return json(res, 200, { episode: publicEpisode(dataDir, id), cover: { width: dims.width, height: dims.height, square: dims.width === dims.height, needsCrop: dims.width !== dims.height, sha256: hash } });
+        }
+
+        if (req.method === 'POST' && action === 'cover-square') {
+          const crop = parseCropQuery(url);
+          if (!['cx', 'cy', 'side', 'imageWidth', 'imageHeight'].every((key) => Number.isFinite(crop[key])) || crop.cx < 0 || crop.cx > 1 || crop.cy < 0 || crop.cy > 1 || crop.side <= 0 || crop.side > 1.001) {
+            return json(res, 400, { error: '裁切参数无效。' });
+          }
+          const sourcePath = resolveEpisodeFile(episode, episode.meta.cover);
+          if (!sourcePath || !fs.existsSync(sourcePath)) return json(res, 400, { error: '请先上传原始封面。' });
+          const fileName = 'cover-square.jpg';
+          const destination = resolveInside(episode.dir, fileName);
+          const size = await saveRawUpload(req, destination, 20 * 1024 * 1024);
+          const dims = readImageDimensions(destination);
+          if (!dims?.width || dims.width !== dims.height) return json(res, 400, { error: '生成的文件不是正方形图片。' });
+          const sourceHash = sha256File(sourcePath);
+          const cropMeta = { sourceSha256: sourceHash, ...crop, width: dims.width, height: dims.height, sizeBytes: size, confirmedAt: new Date().toISOString() };
+          episode = setEpisodeSquareCover(dataDir, id, fileName, cropMeta);
+          logEvent(dataDir, { level: 'info', scope: 'episode', message: 'Square cover confirmed', episodeId: id, width: dims.width, height: dims.height });
+          return json(res, 200, { episode: publicEpisode(dataDir, id), crop: cropMeta });
+        }
+      }
+
+      const jobMatch = pathname.match(/^\/api\/jobs\/([^/]+)$/);
+      if (jobMatch && req.method === 'GET') {
+        const job = jobs.get(jobMatch[1]);
+        if (!job) return json(res, 404, { error: '找不到任务。' });
+        return json(res, 200, { job });
+      }
+
+      return json(res, 404, { error: 'API 路由不存在。' });
+    } catch (err) {
+      const status = err.statusCode || err.code === 'VALIDATION_FAILED' ? err.statusCode || 409 : 500;
+      logEvent(dataDir, { level: 'error', scope: 'server', message: err.message || String(err), code: err.code || null });
+      return json(res, status, {
+        error: err.message || '服务器内部错误。',
+        code: err.code || null,
+        details: err.details || null,
+        validation: err.validation || null,
+      });
+    }
+  });
+
+  server.requestTimeout = 0;
+  server.headersTimeout = 60_000;
+  return {
+    server,
+    token,
+    dataDir,
+    browser,
+    jobs,
+    listen(port = options.port ?? 4173, listenHost = host) {
+      return new Promise((resolve, reject) => {
+        server.once('error', reject);
+        server.listen(port, listenHost, () => {
+          actualPort = server.address().port;
+          resolve({ port: actualPort, host: listenHost, url: `http://${listenHost === '127.0.0.1' ? '127.0.0.1' : listenHost}:${actualPort}` });
+        });
+      });
+    },
+    close() { return new Promise((resolve) => server.close(() => resolve())); },
+  };
+}
