@@ -321,6 +321,7 @@ export function setEpisodeAudio(dataDir, id, filename, mediaPatch = {}) {
   const meta = { ...current.meta, audio: filename };
   writeEpisodeMarkdown(current.file, meta, current.description);
   if (old && old !== filename) removeManagedFile(current.dir, old);
+  removeStaleVersionedUploads(current.dir, 'audio', filename);
   writeMediaInfo(dataDir, id, { audio: mediaPatch });
   return readEpisode(dataDir, id);
 }
@@ -328,11 +329,15 @@ export function setEpisodeAudio(dataDir, id, filename, mediaPatch = {}) {
 export function setEpisodeCover(dataDir, id, filename, mediaPatch = {}) {
   const current = readEpisode(dataDir, id);
   if (!current) throw new Error(`Episode ${id} was not found.`);
-  const old = current.meta.cover;
+  const oldCover = current.meta.cover;
+  const oldSquare = current.meta.cover_square;
   const meta = { ...current.meta, cover: filename, cover_square: null };
   writeEpisodeMarkdown(current.file, meta, current.description);
-  if (old && old !== filename) removeManagedFile(current.dir, old);
+  if (oldCover && oldCover !== filename) removeManagedFile(current.dir, oldCover);
+  if (oldSquare) removeManagedFile(current.dir, oldSquare);
   removeManagedFile(current.dir, 'cover-square.jpg');
+  removeStaleVersionedUploads(current.dir, 'cover-master', filename);
+  removeStaleVersionedUploads(current.dir, 'cover-square', filename);
   try { fs.rmSync(path.join(current.dir, 'cover-crop.json'), { force: true }); } catch {}
   writeMediaInfo(dataDir, id, { cover: mediaPatch, cover_crop: null, cover_design: null });
   return readEpisode(dataDir, id);
@@ -341,12 +346,25 @@ export function setEpisodeCover(dataDir, id, filename, mediaPatch = {}) {
 export function setEpisodeSquareCover(dataDir, id, filename, cropMeta) {
   const current = readEpisode(dataDir, id);
   if (!current) throw new Error(`Episode ${id} was not found.`);
+  const old = current.meta.cover_square;
   const meta = { ...current.meta, cover_square: filename };
   writeEpisodeMarkdown(current.file, meta, current.description);
+  if (old && old !== filename) removeManagedFile(current.dir, old);
+  if (filename !== 'cover-square.jpg') removeManagedFile(current.dir, 'cover-square.jpg');
+  removeStaleVersionedUploads(current.dir, 'cover-square', filename);
   const cropFile = path.join(current.dir, 'cover-crop.json');
   fs.writeFileSync(cropFile, JSON.stringify(cropMeta, null, 2) + '\n', 'utf8');
   writeMediaInfo(dataDir, id, { cover_crop: cropMeta });
   return readEpisode(dataDir, id);
+}
+
+function removeStaleVersionedUploads(dir, prefix, keep) {
+  let names;
+  try { names = fs.readdirSync(dir); } catch { return; }
+  const pattern = new RegExp(`^${prefix}-\\d+-[a-f0-9]{8}\\.[^.]+$`, 'i');
+  for (const name of names) {
+    if (name !== keep && pattern.test(name)) removeManagedFile(dir, name);
+  }
 }
 
 function removeManagedFile(dir, value) {

@@ -4,6 +4,7 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import os from 'node:os';
 import { Readable } from 'node:stream';
+import { once } from 'node:events';
 import { fileURLToPath } from 'node:url';
 import { ensureDataDirs, resolveInside, safeFileName } from './paths.mjs';
 import {
@@ -89,6 +90,29 @@ async function readJsonBody(req, limit = 2 * 1024 * 1024) {
   catch { const error = new Error('JSON 格式无效。'); error.statusCode = 400; throw error; }
 }
 
+function versionedUploadName(baseName, ext) {
+  return `${baseName}-${Date.now()}-${crypto.randomBytes(4).toString('hex')}${ext}`;
+}
+
+async function renameUploadedFile(source, destination) {
+  for (let attempt = 1; ; attempt += 1) {
+    try {
+      await fs.promises.rename(source, destination);
+      return;
+    } catch (err) {
+      if (!['EPERM', 'EACCES', 'EBUSY'].includes(err.code) || attempt >= 5) {
+        if (['EPERM', 'EACCES', 'EBUSY'].includes(err.code)) {
+          const error = new Error(`保存上传文件失败（${err.code}），目标位置可能正被占用。请稍后重试。`);
+          error.code = err.code;
+          throw error;
+        }
+        throw err;
+      }
+      await new Promise((resolve) => setTimeout(resolve, attempt * 60));
+    }
+  }
+}
+
 async function saveRawUpload(req, destination, maxBytes) {
   const declared = Number(req.headers['content-length']);
   if (Number.isFinite(declared) && declared > maxBytes) {
@@ -98,7 +122,9 @@ async function saveRawUpload(req, destination, maxBytes) {
   }
   await fs.promises.mkdir(path.dirname(destination), { recursive: true });
   const temp = `${destination}.uploading-${crypto.randomBytes(4).toString('hex')}`;
-  const stream = fs.createWriteStream(temp);
+  const stream = fs.createWriteStream(temp, { flags: 'wx' });
+  const closed = once(stream, 'close');
+  closed.catch(() => {});
   let size = 0;
   try {
     for await (const chunk of req) {
@@ -108,13 +134,15 @@ async function saveRawUpload(req, destination, maxBytes) {
         error.statusCode = 413;
         throw error;
       }
-      if (!stream.write(chunk)) await new Promise((resolve) => stream.once('drain', resolve));
+      if (!stream.write(chunk)) await Promise.race([once(stream, 'drain'), closed]);
     }
-    await new Promise((resolve, reject) => stream.end((err) => err ? reject(err) : resolve()));
-    await fs.promises.rename(temp, destination);
+    stream.end();
+    await closed;
+    await renameUploadedFile(temp, destination);
     return size;
   } catch (err) {
     try { stream.destroy(); } catch {}
+    await closed.catch(() => {});
     try { await fs.promises.rm(temp, { force: true }); } catch {}
     throw err;
   }
@@ -714,7 +742,7 @@ export function createPublisherApp(options = {}) {
           const ext = path.extname(original).toLowerCase();
           const allowed = show.validation?.allowed_audio_extensions || ['.mp3', '.m4a', '.wav'];
           if (!allowed.includes(ext)) return json(res, 400, { error: `不支持的音频格式 ${ext || '(无扩展名)'}` });
-          const fileName = `audio${ext}`;
+          const fileName = versionedUploadName('audio', ext);
           const destination = resolveInside(episode.dir, fileName);
           const maxBytes = 1200 * 1024 * 1024;
           const size = await saveRawUpload(req, destination, maxBytes);
@@ -742,7 +770,7 @@ export function createPublisherApp(options = {}) {
           const ext = path.extname(original).toLowerCase();
           const allowed = show.validation?.allowed_cover_extensions || ['.jpg', '.jpeg', '.png', '.webp', '.bmp'];
           if (!allowed.includes(ext)) return json(res, 400, { error: `不支持的封面格式 ${ext || '(无扩展名)'}` });
-          const fileName = `cover-master${ext}`;
+          const fileName = versionedUploadName('cover-master', ext);
           const destination = resolveInside(episode.dir, fileName);
           const size = await saveRawUpload(req, destination, Math.max(30 * 1024 * 1024, Number(show.platforms?.netease?.limits?.cover_max_bytes) || 0));
           const dims = readImageDimensions(destination);
@@ -751,11 +779,12 @@ export function createPublisherApp(options = {}) {
           episode = setEpisodeCover(dataDir, id, fileName, { name: original, sizeBytes: size, width: dims.width, height: dims.height, format: dims.format, sha256: hash });
           let crop = null;
           if (dims.width === dims.height) {
-            const squarePath = resolveInside(episode.dir, 'cover-square.jpg');
+            const squareName = versionedUploadName('cover-square', '.jpg');
+            const squarePath = resolveInside(episode.dir, squareName);
             if (ext === '.jpg' || ext === '.jpeg') await fs.promises.copyFile(destination, squarePath);
             else return json(res, 200, { episode: publicEpisode(dataDir, id), cover: { width: dims.width, height: dims.height, square: true, needsCrop: false, needsSquareUpload: true } });
             crop = { sourceSha256: hash, autoSquare: true, width: dims.width, height: dims.height, confirmedAt: new Date().toISOString() };
-            episode = setEpisodeSquareCover(dataDir, id, 'cover-square.jpg', crop);
+            episode = setEpisodeSquareCover(dataDir, id, squareName, crop);
           }
           logEvent(dataDir, { level: 'info', scope: 'episode', message: 'Cover uploaded', episodeId: id, width: dims.width, height: dims.height, sizeBytes: size });
           return json(res, 200, { episode: publicEpisode(dataDir, id), cover: { width: dims.width, height: dims.height, square: dims.width === dims.height, needsCrop: dims.width !== dims.height, sha256: hash } });
@@ -780,7 +809,7 @@ export function createPublisherApp(options = {}) {
           }
           const sourcePath = resolveEpisodeFile(episode, episode.meta.cover);
           if (!sourcePath || !fs.existsSync(sourcePath)) return json(res, 400, { error: '请先生成主封面。' });
-          const fileName = 'cover-square.jpg';
+          const fileName = versionedUploadName('cover-square', '.jpg');
           const destination = resolveInside(episode.dir, fileName);
           const size = await saveRawUpload(req, destination, 20 * 1024 * 1024);
           const dims = readImageDimensions(destination);

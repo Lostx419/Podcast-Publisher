@@ -315,3 +315,53 @@ test('unsaved episode form drafts survive media refreshes and cover recrop cance
   assert.equal(preserveEpisodeFormDraft(refreshed), refreshed);
   assert.match(source, /if \(state\.renderedEpisodeId === state\.episode\.id\) state\.episode = preserveEpisodeFormDraft\(state\.episode\);/);
 });
+
+test('media replacements use unique files instead of overwriting existing uploads', async () => {
+  const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'pp-app-versioned-'));
+  const app = createPublisherApp({ port: 0, dataDir });
+  const address = await app.listen(0, '127.0.0.1');
+  const base = address.url;
+  try {
+    const page = await fetch(base + '/');
+    const html = await page.text();
+    const token = html.match(/name="publisher-token" content="([^"]+)"/)?.[1];
+    assert.ok(token);
+    const headers = { 'x-publisher-token': token };
+    let response = await fetch(base + '/api/episodes', { method: 'POST', headers: { ...headers, 'content-type': 'application/json' }, body: '{}' });
+    assert.equal(response.status, 201);
+
+    response = await fetch(base + '/api/episodes/1/audio?name=episode.wav&duration=2', { method: 'POST', headers, body: wavBuffer(2) });
+    assert.equal(response.status, 200, await response.clone().text());
+    const firstAudio = (await response.json()).episode;
+    response = await fetch(base + '/api/episodes/1/audio?name=episode.wav&duration=2', { method: 'POST', headers, body: wavBuffer(2) });
+    assert.equal(response.status, 200, await response.clone().text());
+    const secondAudio = (await response.json()).episode;
+    assert.notEqual(secondAudio.meta.audio, firstAudio.meta.audio);
+    assert.match(secondAudio.meta.audio, /^audio-\d+-[a-f0-9]+\.wav$/);
+    assert.equal(fs.existsSync(firstAudio.files.audio.path), false);
+
+    response = await fetch(base + '/api/episodes/1/cover?name=cover.png', { method: 'POST', headers, body: pngBuffer(1920, 1080) });
+    assert.equal(response.status, 200, await response.clone().text());
+    const firstCover = (await response.json()).episode;
+    response = await fetch(base + '/api/episodes/1/cover?name=cover.png', { method: 'POST', headers, body: pngBuffer(1920, 1080) });
+    assert.equal(response.status, 200, await response.clone().text());
+    const secondCover = (await response.json()).episode;
+    assert.notEqual(secondCover.meta.cover, firstCover.meta.cover);
+    assert.match(secondCover.meta.cover, /^cover-master-\d+-[a-f0-9]+\.png$/);
+    assert.equal(fs.existsSync(firstCover.files.cover.path), false);
+
+    const cropUrl = base + '/api/episodes/1/cover-square?cx=0.5&cy=0.5&side=1&imageWidth=1920&imageHeight=1080';
+    response = await fetch(cropUrl, { method: 'POST', headers, body: pngBuffer(1080, 1080) });
+    assert.equal(response.status, 200, await response.clone().text());
+    const firstSquare = (await response.json()).episode;
+    response = await fetch(cropUrl, { method: 'POST', headers, body: pngBuffer(1080, 1080) });
+    assert.equal(response.status, 200, await response.clone().text());
+    const secondSquare = (await response.json()).episode;
+    assert.notEqual(secondSquare.meta.cover_square, firstSquare.meta.cover_square);
+    assert.match(secondSquare.meta.cover_square, /^cover-square-\d+-[a-f0-9]+\.jpg$/);
+    assert.equal(fs.existsSync(firstSquare.files.square.path), false);
+  } finally {
+    await app.close();
+    fs.rmSync(dataDir, { recursive: true, force: true });
+  }
+});
