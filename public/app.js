@@ -27,7 +27,7 @@ const PLATFORM_NAMES = { xiaoyuzhou: '小宇宙', ximalaya: '喜马拉雅', nete
 const MODE_NAMES = { draft_then_confirm: '先准备草稿', immediate: '立即发布', scheduled: '定时发布' };
 const STATUS_NAMES = {
   not_started: '未开始', preparing: '准备中', prepared: '待人工确认', publishing: '提交中',
-  submitted: '已提交', submitted_unverified: '已提交待确认', published: '已发布', under_review: '审核中',
+  submitted: '已提交', submitted_unverified: '已提交待确认', scheduled: '已定时', scheduled_unverified: '已定时待确认', published: '已发布', under_review: '审核中',
   failed: '失败', blocked_duplicate: '已阻止重复', skipped: '已跳过',
 };
 const VIDEO_PHASE_NAMES = {
@@ -241,7 +241,7 @@ function renderHome() {
   const cards = episodes.map((episode) => {
     const badges = (episode.platforms || []).map((platform) => {
       const status = episode.state?.platforms?.[platform]?.status || 'not_started';
-      const cls = ['published', 'submitted'].includes(status) ? 'ok' : ['failed'].includes(status) ? 'error' : ['prepared', 'preparing', 'publishing', 'under_review'].includes(status) ? 'warn' : '';
+      const cls = ['published', 'submitted', 'scheduled'].includes(status) ? 'ok' : ['failed'].includes(status) ? 'error' : ['prepared', 'preparing', 'publishing', 'under_review', 'scheduled_unverified', 'submitted_unverified'].includes(status) ? 'warn' : '';
       return `<span class="pill ${cls}">${escapeHtml(PLATFORM_NAMES[platform] || platform)} · ${escapeHtml(STATUS_NAMES[status] || status)}</span>`;
     }).join('');
     return `<article class="episode-card" data-open-episode="${escapeHtml(episode.id)}">
@@ -590,7 +590,7 @@ function showHelp() {
       <li><strong>登录或授权：</strong>小宇宙、喜马拉雅、网易云音乐、Bilibili 在专用浏览器里手动登录一次；YouTube 在设置页点击“授权 YouTube”完成 Google OAuth。</li>
       <li><strong>每一期：</strong>新建节目 → 填标题、简介和标签 → 上传音频和 1920×1080 主封面；投音频平台时确认方图裁切，投 Bilibili / YouTube 时先生成 720p 视频。</li>
       <li><strong>先检查：</strong>点击“检查”查看资产、错误、警告、时长和时间轴。</li>
-      <li><strong>准备或发布：</strong>“准备 / 预检”不会正式提交；YouTube 正式发布会走官方 API，Bilibili 停在投稿前，核对后由你手动提交。</li>
+      <li><strong>准备或发布：</strong>“准备 / 预检”不会正式提交；正式发布时，YouTube 走官方 API，其他平台由浏览器完成定时/立即提交并核对结果。</li>
       <li><strong>出问题时：</strong>在诊断页导出脱敏故障包，把 ZIP 发给维护者即可。</li>
     </ol>
     <div class="issue warning"><span class="issue-level">注意</span><div>平台网页经常改版，自动填入属于实验性功能。程序找不到按钮或输入框时会停止并保存截图，不会盲点提交。</div></div>
@@ -641,7 +641,7 @@ function renderEpisode() {
       <div class="form-grid">
         <div class="form-row full"><label for="title-input">标题</label><input id="title-input" type="text" value="${escapeHtml(meta.title || '')}" placeholder="输入本期节目标题"></div>
         <div class="form-row full"><label for="description-input">简介与时间轴</label><textarea id="description-input" placeholder="每行一个自然段；时间轴行以 00:15:00 或 15:00 开头">${escapeHtml(episode.description || '')}</textarea><span class="hint">程序只检查时间轴顺序和是否超过音频时长，不会改写简介。</span></div>
-        <div class="form-row full"><label for="tags-input">标签 / Bilibili 话题 / YouTube tags</label><input id="tags-input" type="text" value="${escapeHtml((meta.tags || []).join('，'))}" placeholder="用中文逗号或英文逗号分隔"><span class="hint">Bilibili 会按完全匹配选择话题，YouTube 会写入视频 tags。</span></div>
+        <div class="form-row full"><label for="tags-input">标签 / Bilibili 话题 / YouTube tags</label><input id="tags-input" type="text" value="${escapeHtml((meta.tags || []).join('，'))}" placeholder="用中文逗号或英文逗号分隔"><span class="hint">Bilibili 会优先选择完全匹配的已有话题；没有现成话题时改为普通视频标签，不自动创建新话题。YouTube 会写入视频 tags。</span></div>
         <div class="form-row"><label>目标平台</label><div style="display:flex;gap:14px;flex-wrap:wrap;padding-top:4px">${platformCheckboxes(meta)}</div></div>
         <div class="form-row"><label for="publish-mode">发布方式</label><select id="publish-mode">${Object.entries(MODE_NAMES).map(([value, label]) => `<option value="${value}" ${meta.publish_mode === value ? 'selected' : ''}>${label}</option>`).join('')}</select></div>
         <div class="form-row" id="publish-at-row" style="${meta.publish_mode === 'scheduled' ? '' : 'display:none'}"><label for="publish-at">定时发布时间</label><input id="publish-at" type="datetime-local" value="${escapeHtml(toLocalDateTimeInput(meta.publish_at))}"></div>
@@ -1381,7 +1381,7 @@ async function beginBrowserAction(action) {
   }
   const videoPlatforms = platforms.filter((id) => state.bootstrap?.platforms?.[id]?.kind === 'video');
   const submitNote = videoPlatforms.length
-    ? '音频平台会尝试正式提交；Bilibili / YouTube 只准备上传表单并停在最终提交前，需要你在浏览器中核对后手动完成。'
+    ? '程序会按设置的发布方式正式提交或定时发布：音频平台和 Bilibili 操作网页表单，YouTube 使用官方 API。提交前会核对定时时间和必填项。'
     : '这会操作真实平台账号。程序会先检查重复标题，遇到未知页面立即停止。';
   showModal(`<div class="modal-header"><h2>确认发布</h2><button class="modal-close">×</button></div>
     <div class="issue warning"><span class="issue-level">注意</span><div>${escapeHtml(submitNote)}</div></div>
@@ -1456,7 +1456,7 @@ async function loadEpisodeListQuietly() {
 }
 
 function statusPill(status) {
-  const cls = ['published', 'submitted', 'completed'].includes(status) ? 'ok' : status === 'failed' ? 'error' : ['prepared', 'submitted_unverified', 'under_review', 'partial'].includes(status) ? 'warn' : 'muted';
+  const cls = ['published', 'submitted', 'scheduled', 'completed'].includes(status) ? 'ok' : status === 'failed' ? 'error' : ['prepared', 'submitted_unverified', 'scheduled_unverified', 'under_review', 'partial'].includes(status) ? 'warn' : 'muted';
   return `<span class="pill ${cls}">${escapeHtml(STATUS_NAMES[status] || status || '未开始')}</span>`;
 }
 

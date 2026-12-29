@@ -92,7 +92,7 @@ export class JobManager {
       this.persist(job);
 
       const previousStatus = stateBefore.platforms?.[platform]?.status;
-      if (job.action === 'publish' && ['submitted', 'published', 'under_review'].includes(previousStatus)) {
+      if (job.action === 'publish' && ['submitted', 'submitted_unverified', 'scheduled', 'scheduled_unverified', 'published', 'under_review'].includes(previousStatus)) {
         step.status = 'failed';
         step.error = `该平台已记录状态“${previousStatus}”，为避免重复创建已停止。请先在平台确认或清理旧记录。`;
         step.code = 'ALREADY_SUBMITTED';
@@ -134,6 +134,7 @@ export class JobManager {
         job.result[platform] = { ...result, status: result.status || (job.action === 'publish' ? 'submitted' : 'prepared') };
         updatePlatformState(this.dataDir, episode.id, platform, {
           status: result.status || (job.action === 'publish' ? 'submitted' : 'prepared'),
+          code: null,
           message: result.message || '',
           warnings: step.warnings,
           page_id: result.pageId || null,
@@ -243,3 +244,4 @@ export class JobManager {
       .slice(0, 30);
   }
 }
+

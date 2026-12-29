@@ -308,6 +308,29 @@ export class PageSession {
     return this.evaluate(expression, contextId);
   }
 
+  async realClick(selector, { button = 'left', clickCount = 1 } = {}) {
+    await this.connect();
+    const locate = `(() => {
+      const el = document.querySelector(${JSON.stringify(selector)});
+      if (!el) return null;
+      if (el.disabled || el.getAttribute('aria-disabled') === 'true') return { disabled: true };
+      el.scrollIntoView({ block: 'center', inline: 'center' });
+      const rect = el.getBoundingClientRect();
+      if (!rect.width || !rect.height) return { hidden: true };
+      return { x: rect.left + rect.width / 2, y: rect.top + rect.height / 2 };
+    })()`;
+    let point = await this.evaluate(locate);
+    if (!point) throw new Error(`Real click target not found: ${selector}`);
+    if (point.disabled) throw new Error(`Real click target is disabled: ${selector}`);
+    if (point.hidden) throw new Error(`Real click target is not visible: ${selector}`);
+    await sleep(80);
+    point = await this.evaluate(locate) || point;
+    await this.connection.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: point.x, y: point.y });
+    await this.connection.send('Input.dispatchMouseEvent', { type: 'mousePressed', x: point.x, y: point.y, button, clickCount });
+    await this.connection.send('Input.dispatchMouseEvent', { type: 'mouseReleased', x: point.x, y: point.y, button, clickCount });
+    return point;
+  }
+
   async screenshot() {
     await this.connect();
     const result = await this.connection.send('Page.captureScreenshot', { format: 'png', captureBeyondViewport: false });
@@ -424,6 +447,19 @@ export class BrowserManager {
     return session;
   }
 
+  async openFreshPage(url, match = null) {
+    const info = await this.ensureRunning();
+    if (match) {
+      const re = match instanceof RegExp ? match : new RegExp(match, 'i');
+      const pages = await this.listPagesImpl(info.port);
+      for (const page of pages.filter((item) => re.test(item.url))) {
+        await this.closePageImpl(info.port, page.id);
+      }
+      await sleep(250);
+    }
+    return this.openPage(url, null);
+  }
+
   async findPage(match) {
     const info = await this.status();
     if (!info.running) return null;
@@ -449,3 +485,4 @@ export class BrowserManager {
     catch { return null; }
   }
 }
+

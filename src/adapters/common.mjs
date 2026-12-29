@@ -68,3 +68,17 @@ export async function closeExtraTabs(browser, keepIds = []) {
     }
   } catch {}
 }
+
+export async function findContextWithExpression(page, expression, { timeoutMs = 30000, intervalMs = 400, label = '页面表单' } = {}) {
+  const started = Date.now();
+  while (Date.now() - started < timeoutMs) {
+    const contexts = await page.contexts().catch(() => []);
+    for (const context of contexts) {
+      try {
+        if (await page.evaluate(expression, context.id)) return context;
+      } catch {}
+    }
+    await sleep(intervalMs);
+  }
+  throw new AdapterError('FRAME_NOT_FOUND', `等待超时：${label}`, { label });
+}
