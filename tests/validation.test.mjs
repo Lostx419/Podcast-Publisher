@@ -73,3 +73,85 @@ test('timeline after audio end is rejected', () => {
     assert.ok(result.issues.some((issue) => issue.code === 'TIMEPOINT_RANGE'));
   } finally { fs.rmSync(dir, { recursive: true, force: true }); }
 });
+
+test('video platforms require a fresh 720p video and do not require a square crop', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'pp-validation-video-'));
+  try {
+    ensureDataDirs(dir);
+    const episode = createEpisode(dir, '103');
+    saveEpisode(dir, '103', {
+      title: '视频测试节目',
+      description: '00:00 开场\n00:01 结束',
+      platforms: ['bilibili'],
+      publish_mode: 'draft_then_confirm',
+      privacy: 'public',
+      ai_generated: false,
+    });
+    const audioPath = path.join(episode.dir, 'audio.wav');
+    fs.writeFileSync(audioPath, wavBuffer(2));
+    setEpisodeAudio(dir, '103', 'audio.wav', { name: 'audio.wav', sizeBytes: fs.statSync(audioPath).size, durationSec: 2 });
+    const coverPath = path.join(episode.dir, 'cover.png');
+    fs.writeFileSync(coverPath, pngBuffer(1920, 1080));
+    setEpisodeCover(dir, '103', 'cover.png', { width: 1920, height: 1080, sha256: sha256File(coverPath) });
+    const videoPath = path.join(episode.dir, 'video.mp4');
+    fs.writeFileSync(videoPath, Buffer.from('fake-mp4-for-validation'));
+    const audioStat = fs.statSync(audioPath);
+    const coverStat = fs.statSync(coverPath);
+    fs.writeFileSync(path.join(episode.dir, 'video.json'), JSON.stringify({
+      version: 1,
+      generatedAt: new Date().toISOString(),
+      file: 'video.mp4',
+      sourceAudio: { sizeBytes: audioStat.size, mtimeMs: Math.trunc(audioStat.mtimeMs) },
+      sourceCover: { sizeBytes: coverStat.size, mtimeMs: Math.trunc(coverStat.mtimeMs) },
+      actual: { width: 1280, height: 720, durationSec: 2, totalBitrateBps: 210000 },
+    }, null, 2));
+
+    const result = validateEpisode(dir, '103');
+    assert.equal(result.ok, true, JSON.stringify(result.issues, null, 2));
+    assert.equal(result.media.video.width, 1280);
+    assert.equal(result.media.video.height, 720);
+    assert.ok(!result.issues.some((issue) => issue.code === 'COVER_SQUARE_MISSING'));
+
+    fs.appendFileSync(coverPath, Buffer.from('changed'));
+    const stale = validateEpisode(dir, '103');
+    assert.equal(stale.ok, false);
+    assert.ok(stale.issues.some((issue) => issue.code === 'VIDEO_STALE' && issue.field === 'video'));
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('validation can target only the selected platform subset', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'pp-validation-subset-'));
+  try {
+    ensureDataDirs(dir);
+    const episode = createEpisode(dir, '104');
+    saveEpisode(dir, '104', {
+      title: '平台子集测试',
+      description: '00:00 开场',
+      platforms: ['xiaoyuzhou'],
+      publish_mode: 'draft_then_confirm',
+      privacy: 'public',
+      ai_generated: false,
+    });
+    const audioPath = path.join(episode.dir, 'audio.wav');
+    fs.writeFileSync(audioPath, wavBuffer(2));
+    setEpisodeAudio(dir, '104', 'audio.wav', { name: 'audio.wav', sizeBytes: fs.statSync(audioPath).size, durationSec: 2 });
+    const coverPath = path.join(episode.dir, 'cover.png');
+    fs.writeFileSync(coverPath, pngBuffer(1920, 1080));
+    setEpisodeCover(dir, '104', 'cover.png', { width: 1920, height: 1080, sha256: sha256File(coverPath) });
+    fs.writeFileSync(path.join(episode.dir, 'video.mp4'), Buffer.from('fake-mp4-for-validation'));
+    const audioStat = fs.statSync(audioPath);
+    const coverStat = fs.statSync(coverPath);
+    fs.writeFileSync(path.join(episode.dir, 'video.json'), JSON.stringify({
+      version: 1,
+      generatedAt: new Date().toISOString(),
+      file: 'video.mp4',
+      sourceAudio: { sizeBytes: audioStat.size, mtimeMs: Math.trunc(audioStat.mtimeMs) },
+      sourceCover: { sizeBytes: coverStat.size, mtimeMs: Math.trunc(coverStat.mtimeMs) },
+      actual: { width: 1280, height: 720, durationSec: 2 },
+    }, null, 2));
+
+    const result = validateEpisode(dir, '104', { platforms: ['youtube'] });
+    assert.equal(result.ok, true, JSON.stringify(result.issues, null, 2));
+    assert.ok(!result.issues.some((issue) => issue.code === 'COVER_SQUARE_MISSING'));
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+});

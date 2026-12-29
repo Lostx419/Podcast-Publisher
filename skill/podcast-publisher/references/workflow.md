@@ -6,7 +6,7 @@
 node bin/podcast-publisher.mjs doctor
 node bin/podcast-publisher.mjs new --id 101
 node bin/podcast-publisher.mjs validate --id 101 --json
-node bin/podcast-publisher.mjs prepare --id 101 --platforms xiaoyuzhou,ximalaya,netease
+node bin/podcast-publisher.mjs prepare --id 101 --platforms xiaoyuzhou,ximalaya,netease,bilibili,youtube
 node bin/podcast-publisher.mjs bundle --id 101
 ```
 
@@ -25,11 +25,13 @@ episodes/101/media.json
 state/101.json
 ```
 
-Frontmatter values use JSON syntax. The description is plain text below the second `---`. Timeline lines starting with `HH:MM:SS` or `MM:SS` are checked for format, ordering, and audio duration. The validator never rewrites them.
+Frontmatter values use JSON syntax. The description is plain text below the second `---`. Timeline lines starting with `HH:MM:SS` or `MM:SS` are checked for format, ordering, and media duration. The validator never rewrites them.
+
+Audio platforms use `audio` and `cover-square`; video platforms use fresh `video.mp4` and the 1920×1080 `cover-master`. A mixed target list requires both.
 
 ## Browser login
 
-The dedicated browser profile is stored under `<data-dir>/browser-profile`. The user must log in manually in that window. Do not copy a normal Chrome profile into it.
+The dedicated browser profile is stored under `<data-dir>/browser-profile`. The user must log in manually in that window for all five platforms. Do not copy a normal Chrome profile into it.
 
 ## Failure bundle
 

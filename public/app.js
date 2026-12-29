@@ -22,7 +22,7 @@ const state = {
   previewUrls: [],
 };
 
-const PLATFORM_NAMES = { xiaoyuzhou: '小宇宙', ximalaya: '喜马拉雅', netease: '网易云音乐' };
+const PLATFORM_NAMES = { xiaoyuzhou: '小宇宙', ximalaya: '喜马拉雅', netease: '网易云音乐', bilibili: 'Bilibili', youtube: 'YouTube' };
 const MODE_NAMES = { draft_then_confirm: '先准备草稿', immediate: '立即发布', scheduled: '定时发布' };
 const STATUS_NAMES = {
   not_started: '未开始', preparing: '准备中', prepared: '待人工确认', publishing: '提交中',
@@ -299,6 +299,8 @@ function renderSettings() {
   const xz = show.platforms?.xiaoyuzhou || {};
   const xm = show.platforms?.ximalaya || {};
   const ne = show.platforms?.netease || {};
+  const bi = show.platforms?.bilibili || {};
+  const yt = show.platforms?.youtube || {};
   $('#main-content').innerHTML = `
     <div class="section-title"><div><h1>节目与平台设置</h1><div class="muted small-text" style="margin-top:5px">这些信息只保存在本机数据目录。节目 ID 修改后会影响已有 episode.md 的归属。</div></div></div>
     <form id="settings-form">
@@ -329,6 +331,14 @@ function renderSettings() {
             <div class="form-row" style="margin-top:12px"><label>播客/节目名称</label><input type="text" name="ne_name" value="${escapeHtml(ne.podcast_name || '')}" placeholder="可选"></div>
             <div class="form-row" style="margin-top:10px"><label>voicelistId</label><input type="text" name="ne_voicelist" value="${escapeHtml(ne.voicelist_id || '')}" placeholder="可留空，使用账号默认播客"><span class="hint">在网易云作品管理页链接里可看到。</span></div>
           </div>
+          <div class="card">
+            <label class="check-row"><input type="checkbox" name="bi_enabled" ${bi.enabled !== false ? 'checked' : ''}>启用 Bilibili</label>
+            <div class="hint" style="margin-top:12px">视频平台使用 720p video.mp4 与 1920×1080 主封面，不需要方形裁切。</div>
+          </div>
+          <div class="card">
+            <label class="check-row"><input type="checkbox" name="yt_enabled" ${yt.enabled !== false ? 'checked' : ''}>启用 YouTube</label>
+            <div class="hint" style="margin-top:12px">视频平台使用 720p video.mp4 与 1920×1080 主封面，不需要方形裁切。</div>
+          </div>
         </div>
       </section>
       <div class="action-bar"><div class="muted small-text">配置保存后立即用于下一次检查。</div><div class="button-row"><button type="button" class="button ghost" id="settings-back">返回</button><button class="button primary" type="submit">保存设置</button></div></div>
@@ -349,6 +359,8 @@ function renderSettings() {
         xiaoyuzhou: { enabled: form.has('xz_enabled'), show_url: target, podcast_id: idMatch ? idMatch[1] : (/^[A-Za-z0-9_-]{8,}$/.test(target) ? target : ''), podcast_name: String(form.get('xz_name') || '').trim() },
         ximalaya: { enabled: form.has('xm_enabled'), album_name: String(form.get('xm_album') || '').trim(), limits: { title_max_chars: Number(form.get('xm_title_max') || 40) } },
         netease: { enabled: form.has('ne_enabled'), podcast_name: String(form.get('ne_name') || '').trim(), voicelist_id: String(form.get('ne_voicelist') || '').trim() },
+        bilibili: { enabled: form.has('bi_enabled') },
+        youtube: { enabled: form.has('yt_enabled') },
       },
     };
     if (!$('[name="show_id"]').disabled) payload.id = String(form.get('show_id') || '').trim();
@@ -379,7 +391,7 @@ function renderDiagnostics() {
         <strong>Node</strong><span>${escapeHtml(boot.platform.node)} · ${escapeHtml(boot.platform.os)} / ${escapeHtml(boot.platform.arch)}</span>
         <strong>ffprobe</strong><span>${boot.platform.hasFfprobe ? '已安装，将使用精确媒体信息' : '未安装，使用内置解析器'}</span>
         <strong>专用浏览器</strong><span id="browser-detail">${boot.browser?.running ? `${escapeHtml(boot.browser.browser || 'Chrome')}，端口 ${boot.browser.port}` : '未运行'}</span></div>
-      <div class="button-row" style="margin-top:14px"><button class="button primary" id="start-browser-button">启动专用浏览器</button><button class="button" id="check-all-login-button">检查三个平台登录</button></div>
+      <div class="button-row" style="margin-top:14px"><button class="button primary" id="start-browser-button">启动专用浏览器</button><button class="button" id="check-all-login-button">检查全部平台登录</button></div>
     </section>
     <section class="card">
       <div class="card-header"><h2>平台登录</h2><span class="muted small-text">验证码和扫码登录需要你亲自完成</span></div>
@@ -467,11 +479,11 @@ async function exportSupportBundle() {
 function showHelp() {
   showModal(`<div class="modal-header"><h2>使用说明</h2><button class="modal-close">×</button></div>
     <ol style="line-height:1.9;padding-left:20px">
-      <li><strong>首次设置：</strong>填写节目名称、小宇宙节目管理链接，以及喜马拉雅专辑名或网易云 voicelistId。</li>
-      <li><strong>登录一次：</strong>打开“登录与错误日志”，启动专用浏览器，分别打开三个平台并手动完成登录。</li>
-      <li><strong>每一期：</strong>新建节目 → 填标题和简介 → 上传音频和横图封面 → 拖动方框确认方形裁切。</li>
-      <li><strong>先检查：</strong>点击“检查”查看错误、警告、时长和时间轴。</li>
-      <li><strong>准备或发布：</strong>“准备到浏览器”只会填表，不会提交；“确认发布”会正式提交，必须输入节目编号确认。</li>
+      <li><strong>首次设置：</strong>填写节目名称；音频平台填写小宇宙/喜马拉雅/网易云目标，视频平台直接启用 Bilibili 和 YouTube。</li>
+      <li><strong>登录一次：</strong>打开“登录与错误日志”，启动专用浏览器，分别打开五个平台并手动完成登录。</li>
+      <li><strong>每一期：</strong>新建节目 → 填标题和简介 → 上传音频和 1920×1080 主封面；投音频平台时确认方图裁切，投 Bilibili / YouTube 时先生成 720p 视频。</li>
+      <li><strong>先检查：</strong>点击“检查”查看资产、错误、警告、时长和时间轴。</li>
+      <li><strong>准备或发布：</strong>“准备到浏览器”只会填表，不会提交；Bilibili / YouTube 当前停在正式提交前，核对后由你在浏览器完成最后一步。</li>
       <li><strong>出问题时：</strong>在诊断页导出脱敏故障包，把 ZIP 发给维护者即可。</li>
     </ol>
     <div class="issue warning"><span class="issue-level">注意</span><div>平台网页经常改版，自动填入属于实验性功能。程序找不到按钮或输入框时会停止并保存截图，不会盲点提交。</div></div>
@@ -1232,8 +1244,12 @@ async function beginBrowserAction(action) {
     await startJob({ action, platforms, confirmation: '' });
     return;
   }
-  showModal(`<div class="modal-header"><h2>确认正式发布</h2><button class="modal-close">×</button></div>
-    <div class="issue warning"><span class="issue-level">注意</span><div>这会操作真实平台账号。程序会先检查重复标题，遇到未知页面立即停止。</div></div>
+  const videoPlatforms = platforms.filter((id) => state.bootstrap?.platforms?.[id]?.kind === 'video');
+  const submitNote = videoPlatforms.length
+    ? '音频平台会尝试正式提交；Bilibili / YouTube 只准备上传表单并停在最终提交前，需要你在浏览器中核对后手动完成。'
+    : '这会操作真实平台账号。程序会先检查重复标题，遇到未知页面立即停止。';
+  showModal(`<div class="modal-header"><h2>确认发布</h2><button class="modal-close">×</button></div>
+    <div class="issue warning"><span class="issue-level">注意</span><div>${escapeHtml(submitNote)}</div></div>
     <p><strong>${escapeHtml(state.episode.meta.title)}</strong></p>
     <p class="muted">将发布到：${platforms.map((id) => PLATFORM_NAMES[id]).join('、')}</p>
     <div class="form-row"><label for="publish-confirm-id">输入第 ${escapeHtml(state.episode.id)} 期编号以确认</label><input id="publish-confirm-id" type="text" autocomplete="off" placeholder="${escapeHtml(state.episode.id)}"></div>

@@ -46,6 +46,8 @@ export function looksLikeLoginUrl(url, platform) {
   const value = String(url || '');
   if (/accounts\.xiaoyuzhoufm\.com|login/i.test(value) && platform === 'xiaoyuzhou') return true;
   if (/passport\.ximalaya\.com/i.test(value) && platform === 'ximalaya') return true;
+  if (/passport\.bilibili\.com/i.test(value) && platform === 'bilibili') return true;
+  if (/accounts\.google\.com|accounts\.youtube\.com/i.test(value) && platform === 'youtube') return true;
   return /passport|login|signin/i.test(value);
 }
 

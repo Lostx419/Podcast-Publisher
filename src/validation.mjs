@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { readEpisode, loadShow, readCoverCrop } from './store.mjs';
+import { PLATFORMS, platformKind, readEpisode, loadShow, readCoverCrop } from './store.mjs';
+import { getVideoState } from './video.mjs';
 import { humanBytes, readImageDimensions, sha256File, probeAudio, formatDuration } from './media.mjs';
 
 function cpLength(text) { return Array.from(String(text || '')).length; }
@@ -40,7 +41,7 @@ function validateTimepoints(text, durationSec, add) {
     valid++;
     if (point.totalSeconds <= previous) add('error', 'TIMEPOINT_ORDER', `简介第 ${point.line} 行“${point.label}”没有晚于上一个时间点。`, 'description');
     if (Number.isFinite(durationSec) && point.totalSeconds > durationSec + 0.5) {
-      add('error', 'TIMEPOINT_RANGE', `时间点“${point.label}”超过了音频时长 ${formatDuration(durationSec)}。`, 'description');
+      add('error', 'TIMEPOINT_RANGE', `时间点“${point.label}”超过了媒体时长 ${formatDuration(durationSec)}。`, 'description');
     }
     previous = Math.max(previous, point.totalSeconds);
   }
@@ -70,13 +71,17 @@ export function validateEpisode(dataDir, id, options = {}) {
     if (!isNonEmptyString(meta.id)) add('error', 'ID_MISSING', '缺少节目编号。', 'id');
     else if (!(new RegExp(show.validation?.episode_id_pattern || '^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$')).test(meta.id)) add('error', 'ID_FORMAT', '节目编号包含不支持的字符。', 'id');
 
-    const selected = Array.isArray(meta.platforms) ? [...new Set(meta.platforms)] : [];
+    const requestedPlatforms = Array.isArray(options.platforms) ? [...new Set(options.platforms)] : null;
+    const selected = requestedPlatforms || (Array.isArray(meta.platforms) ? [...new Set(meta.platforms)] : []);
     if (!selected.length) add('error', 'PLATFORMS_EMPTY', '至少选择一个发布平台。', 'platforms');
     for (const platform of selected) {
       const cfg = show.platforms?.[platform];
       if (!cfg) add('error', 'PLATFORM_UNKNOWN', `未知平台：${platform}`, 'platforms');
       else if (!cfg.enabled) add('error', 'PLATFORM_DISABLED', `平台“${platform}”在设置中未启用。`, 'platforms');
     }
+    const knownSelected = selected.filter((platform) => PLATFORMS[platform]);
+    const audioPlatforms = knownSelected.filter((platform) => platformKind(platform) === 'audio');
+    const videoPlatforms = knownSelected.filter((platform) => platformKind(platform) === 'video');
 
     if (!isNonEmptyString(meta.title)) add('error', 'TITLE_MISSING', '标题不能为空。', 'title');
     else {
@@ -89,19 +94,29 @@ export function validateEpisode(dataDir, id, options = {}) {
     }
 
     if (!isNonEmptyString(episode.description)) add('error', 'DESCRIPTION_MISSING', '简介不能为空。', 'description');
+    else {
+      if (cpLength(episode.description) < Number(show.validation?.description_min_chars ?? 1)) add('error', 'DESCRIPTION_TOO_SHORT', '简介内容太短。', 'description');
+      for (const platform of selected) {
+        const max = show.platforms?.[platform]?.limits?.description_max_chars;
+        if (Number.isFinite(max) && cpLength(episode.description) > max) add('error', 'DESCRIPTION_TOO_LONG', `${platform} 简介上限为 ${max} 字，当前 ${cpLength(episode.description)} 字。`, `${platform}.description`);
+      }
+    }
 
+    const audioRequired = audioPlatforms.length > 0;
     let audioInfo = null;
     let durationSec = NaN;
     const audioPath = isNonEmptyString(meta.audio) ? resolveFrom(episode.dir, meta.audio) : null;
-    if (!audioPath) add('error', 'AUDIO_PATH_MISSING', '请选择音频文件。', 'audio');
-    else if (!fs.existsSync(audioPath)) add('error', 'AUDIO_NOT_FOUND', `找不到音频文件：${path.basename(audioPath)}`, 'audio');
-    else {
+    if (!audioPath) {
+      if (audioRequired) add('error', 'AUDIO_PATH_MISSING', '请选择音频文件。', 'audio');
+    } else if (!fs.existsSync(audioPath)) {
+      if (audioRequired) add('error', 'AUDIO_NOT_FOUND', `找不到音频文件：${path.basename(audioPath)}`, 'audio');
+    } else {
       const stat = fs.statSync(audioPath);
       const ext = path.extname(audioPath).toLowerCase();
       const allowed = show.validation?.allowed_audio_extensions || ['.mp3', '.m4a', '.wav'];
       if (!allowed.includes(ext)) add('error', 'AUDIO_EXTENSION', `不支持的音频格式 ${ext}，允许：${allowed.join('、')}`, 'audio');
       if (stat.size <= 0) add('error', 'AUDIO_EMPTY', '音频文件为空。', 'audio');
-      for (const platform of selected) {
+      for (const platform of audioPlatforms) {
         const max = show.platforms?.[platform]?.limits?.audio_max_bytes;
         if (Number.isFinite(max) && stat.size > max) add('error', 'AUDIO_TOO_LARGE', `${platform} 音频上限为 ${humanBytes(max)}，当前 ${humanBytes(stat.size)}。`, `${platform}.audio`);
       }
@@ -111,7 +126,7 @@ export function validateEpisode(dataDir, id, options = {}) {
       else {
         durationSec = probe.durationSec;
         audioInfo = probe;
-        for (const platform of selected) {
+        for (const platform of audioPlatforms) {
           const min = show.platforms?.[platform]?.limits?.audio_min_bitrate_bps;
           if (Number.isFinite(min) && Number.isFinite(probe.bitrateBps) && probe.bitrateBps < min) {
             add('error', 'AUDIO_BITRATE', `${platform} 要求至少 ${Math.round(min / 1000)} kbps，当前约 ${Math.round(probe.bitrateBps / 1000)} kbps。`, `${platform}.audio`);
@@ -124,14 +139,10 @@ export function validateEpisode(dataDir, id, options = {}) {
       add('info', 'AUDIO_SHA256', `音频 SHA-256：${audioHash}`);
     }
 
-    if (isNonEmptyString(episode.description)) {
-      if (cpLength(episode.description) < Number(show.validation?.description_min_chars ?? 1)) add('error', 'DESCRIPTION_TOO_SHORT', '简介内容太短。', 'description');
-      validateTimepoints(episode.description, durationSec, add);
-    }
-
     let coverInfo = null;
     let coverHash = null;
     let coverDims = null;
+    const needsSquareCover = audioPlatforms.length > 0;
     const coverPath = isNonEmptyString(meta.cover) ? resolveFrom(episode.dir, meta.cover) : null;
     if (!coverPath) add('error', 'COVER_PATH_MISSING', '请先生成 16:9 主封面。', 'cover');
     else if (!fs.existsSync(coverPath)) add('error', 'COVER_NOT_FOUND', `找不到主封面图：${path.basename(coverPath)}`, 'cover');
@@ -149,37 +160,70 @@ export function validateEpisode(dataDir, id, options = {}) {
         if (Number.isFinite(maxBytes) && stat.size > maxBytes) add('error', 'COVER_TOO_LARGE', `${platform} 封面文件过大（${humanBytes(stat.size)}）。`, `${platform}.cover`);
         if (Number.isFinite(minPx) && coverDims && Math.min(coverDims.width, coverDims.height) < minPx) add('error', 'COVER_TOO_SMALL', `${platform} 封面至少需要 ${minPx}px，当前 ${coverDims.width}×${coverDims.height}。`, `${platform}.cover`);
       }
+      if (videoPlatforms.length && coverDims && (coverDims.width !== 1920 || coverDims.height !== 1080)) {
+        add('error', 'COVER_VIDEO_DIMENSIONS', `视频平台要求 1920×1080 主封面，当前 ${coverDims.width}×${coverDims.height}。`, 'cover');
+      }
       coverInfo = { width: coverDims?.width, height: coverDims?.height, format: coverDims?.format, sizeBytes: stat.size, sha256: coverHash };
       add('info', 'COVER', `主封面：${coverDims?.width || '?'}×${coverDims?.height || '?'}，${humanBytes(stat.size)}。`);
-      const isSquare = coverDims?.width === coverDims?.height;
-      const squareName = meta.cover_square;
-      if (!isSquare && !isNonEmptyString(squareName)) add('error', 'COVER_SQUARE_MISSING', '16:9 主封面尚未确认 1080×1080 方形裁切。', 'cover_square');
-      if (isNonEmptyString(squareName)) {
-        const squarePath = resolveFrom(episode.dir, squareName);
-        if (!fs.existsSync(squarePath)) add('error', 'COVER_SQUARE_NOT_FOUND', '找不到已生成的方形封面。', 'cover_square');
-        else {
-          const sqStat = fs.statSync(squarePath);
-          const dims = readImageDimensions(squarePath);
-          if (!dims?.width || dims.width !== dims.height) add('error', 'COVER_SQUARE_NOT_SQUARE', '方形封面尺寸不正确。', 'cover_square');
-          for (const platform of selected) {
-            const minPx = show.platforms?.[platform]?.limits?.cover_min_px;
-            const maxBytes = show.platforms?.[platform]?.limits?.cover_max_bytes;
-            if (Number.isFinite(minPx) && dims && dims.width < minPx) add('error', 'COVER_SQUARE_TOO_SMALL', `平台 ${platform} 要求方形封面至少 ${minPx}px。`, `${platform}.cover_square`);
-            if (Number.isFinite(maxBytes) && sqStat.size > maxBytes) add('error', 'COVER_SQUARE_TOO_LARGE', `平台 ${platform} 方形封面超过 ${humanBytes(maxBytes)}。`, `${platform}.cover_square`);
+      if (needsSquareCover) {
+        const isSquare = coverDims?.width === coverDims?.height;
+        const squareName = meta.cover_square;
+        if (!isSquare && !isNonEmptyString(squareName)) add('error', 'COVER_SQUARE_MISSING', '16:9 主封面尚未确认 1080×1080 方形裁切。', 'cover_square');
+        if (isNonEmptyString(squareName)) {
+          const squarePath = resolveFrom(episode.dir, squareName);
+          if (!fs.existsSync(squarePath)) add('error', 'COVER_SQUARE_NOT_FOUND', '找不到已生成的方形封面。', 'cover_square');
+          else {
+            const sqStat = fs.statSync(squarePath);
+            const dims = readImageDimensions(squarePath);
+            if (!dims?.width || dims.width !== dims.height) add('error', 'COVER_SQUARE_NOT_SQUARE', '方形封面尺寸不正确。', 'cover_square');
+            for (const platform of audioPlatforms) {
+              const minPx = show.platforms?.[platform]?.limits?.cover_min_px;
+              const maxBytes = show.platforms?.[platform]?.limits?.cover_max_bytes;
+              if (Number.isFinite(minPx) && dims && dims.width < minPx) add('error', 'COVER_SQUARE_TOO_SMALL', `平台 ${platform} 要求方形封面至少 ${minPx}px。`, `${platform}.cover_square`);
+              if (Number.isFinite(maxBytes) && sqStat.size > maxBytes) add('error', 'COVER_SQUARE_TOO_LARGE', `平台 ${platform} 方形封面超过 ${humanBytes(maxBytes)}。`, `${platform}.cover_square`);
+            }
+            if (isSquare && !meta.cover_square) add('info', 'COVER_SQUARE', '主封面已经是正方形。');
+            else add('info', 'COVER_SQUARE', `方形封面：${dims?.width || '?'}×${dims?.height || '?'}。`);
           }
-          if (isSquare && !meta.cover_square) add('info', 'COVER_SQUARE', '主封面已经是正方形。');
-          else add('info', 'COVER_SQUARE', `方形封面：${dims?.width || '?'}×${dims?.height || '?'}。`);
+        }
+        const crop = readCoverCrop(dataDir, id);
+        if (!isSquare) {
+          if (!crop) add('error', 'COVER_CROP_UNCONFIRMED', '需要先在网页中确认 1080×1080 方形封面裁切。', 'cover_square');
+          else if (crop.sourceSha256 !== coverHash) add('error', 'COVER_CROP_STALE', '16:9 主封面已更新，需要重新确认方形裁切。', 'cover_square');
+        } else if (crop && crop.sourceSha256 && crop.sourceSha256 !== coverHash) {
+          add('error', 'COVER_CROP_STALE', '16:9 主封面已更新，需要重新生成方形封面。', 'cover_square');
         }
       }
-      const crop = readCoverCrop(dataDir, id);
-      if (!isSquare) {
-        if (!crop) add('error', 'COVER_CROP_UNCONFIRMED', '需要先在网页中确认 1080×1080 方形封面裁切。', 'cover_square');
-        else if (crop.sourceSha256 !== coverHash) add('error', 'COVER_CROP_STALE', '16:9 主封面已更新，需要重新确认方形裁切。', 'cover_square');
-      } else if (crop && crop.sourceSha256 && crop.sourceSha256 !== coverHash) {
-        add('error', 'COVER_CROP_STALE', '16:9 主封面已更新，需要重新生成方形封面。', 'cover_square');
+    }
+    coverInfo = coverInfo ? { ...coverInfo, crop: needsSquareCover ? (coverInfo.width === coverInfo.height ? { autoSquare: true } : readCoverCrop(dataDir, id)) : null } : null;
+
+    let videoInfo = null;
+    if (videoPlatforms.length) {
+      const state = getVideoState(episode);
+      const videoPath = path.join(episode.dir, 'video.mp4');
+      if (!state.exists || !fs.existsSync(videoPath)) add('error', 'VIDEO_MISSING', '视频平台需要先生成 720p 视频版。', 'video');
+      else if (!state.fresh) {
+        const reasons = (state.staleReasons || []).map((reason) => ({ audio: '音频', cover: '主封面', metadata: '生成记录' }[reason] || reason)).join('、') || '来源文件已变化';
+        add('error', 'VIDEO_STALE', `视频版已过期（${reasons}），请重新生成。`, 'video');
+      } else {
+        const stat = fs.statSync(videoPath);
+        const actual = state.metadata?.actual || {};
+        const actualDuration = Number(actual.durationSec);
+        if (!Number.isFinite(durationSec) && Number.isFinite(actualDuration)) durationSec = actualDuration;
+        videoInfo = {
+          sizeBytes: stat.size,
+          width: Number(actual.width) || null,
+          height: Number(actual.height) || null,
+          durationSec: Number.isFinite(actualDuration) ? actualDuration : null,
+          totalBitrateBps: Number.isFinite(Number(actual.totalBitrateBps)) ? Number(actual.totalBitrateBps) : null,
+          generatedAt: state.metadata?.generatedAt || null,
+        };
+        if (videoInfo.width !== 1280 || videoInfo.height !== 720) add('error', 'VIDEO_DIMENSIONS', `视频版必须是 1280×720，当前 ${videoInfo.width || '?'}×${videoInfo.height || '?'}。`, 'video');
+        add('info', 'VIDEO', `视频版：${videoInfo.width || '?'}×${videoInfo.height || '?'}，${formatDuration(videoInfo.durationSec)}，${humanBytes(stat.size)}。`);
       }
     }
-    coverInfo = coverInfo ? { ...coverInfo, crop: coverInfo.width === coverInfo.height ? { autoSquare: true } : readCoverCrop(dataDir, id) } : null;
+
+    if (isNonEmptyString(episode.description)) validateTimepoints(episode.description, durationSec, add);
 
     const modes = show.validation?.publish_modes || ['draft_then_confirm', 'immediate', 'scheduled'];
     const privacyValues = show.validation?.privacy_values || ['public', 'private'];
@@ -204,7 +248,7 @@ export function validateEpisode(dataDir, id, options = {}) {
       }
     }
 
-    return finish(issues, id, { episode, show, audioInfo, coverInfo, coverHash, durationSec }, options);
+    return finish(issues, id, { episode, show, audioInfo, videoInfo, coverInfo, coverHash, durationSec }, options);
   } catch (err) {
     add('error', 'VALIDATION_FATAL', `校验失败：${err.message}`);
     return finish(issues, id, null, options);
@@ -223,7 +267,7 @@ function finish(issues, id, context, options) {
     title: context?.episode?.meta?.title || null,
     counts: { errors: errors.length, warnings: warnings.length, infos: infos.length },
     issues,
-    media: { audio: context?.audioInfo || null, cover: context?.coverInfo || null },
+    media: { audio: context?.audioInfo || null, video: context?.videoInfo || null, cover: context?.coverInfo || null },
     coverSha256: context?.coverHash || '',
   };
 }

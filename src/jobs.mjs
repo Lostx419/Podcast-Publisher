@@ -4,7 +4,7 @@ import crypto from 'node:crypto';
 import { BrowserManager } from './browser.mjs';
 import { getAdapter } from './adapters/index.mjs';
 import { validateEpisode } from './validation.mjs';
-import { loadShow, readEpisode, readState, updatePlatformState } from './store.mjs';
+import { loadShow, platformKind, readEpisode, readState, updatePlatformState } from './store.mjs';
 import { logEvent, captureFailureScreenshot } from './logs.mjs';
 
 function resolveEpisodePath(episodeDir, value) {
@@ -32,19 +32,20 @@ export class JobManager {
     if (action === 'publish' && String(confirmation || '') !== String(episodeId)) {
       throw new Error('正式发布需要输入节目编号确认。');
     }
-    const validation = validateEpisode(this.dataDir, episodeId);
-    if (!validation.ok) {
-      const error = new Error('节目尚未通过检查，不能开始浏览器任务。');
-      error.code = 'VALIDATION_FAILED';
-      error.validation = validation;
-      throw error;
-    }
     const episode = readEpisode(this.dataDir, episodeId);
+    if (!episode) throw new Error(`找不到第 ${episodeId} 期节目。`);
     const show = loadShow(this.dataDir);
     const selected = Array.isArray(platforms) && platforms.length ? [...new Set(platforms)] : [...new Set(episode.meta.platforms || [])];
     if (!selected.length) throw new Error('请至少选择一个平台。');
     for (const platform of selected) {
       if (!show.platforms?.[platform]?.enabled) throw new Error(`平台 ${platform} 未启用。`);
+    }
+    const validation = validateEpisode(this.dataDir, episodeId, { platforms: selected });
+    if (!validation.ok) {
+      const error = new Error('节目尚未通过检查，不能开始浏览器任务。');
+      error.code = 'VALIDATION_FAILED';
+      error.validation = validation;
+      throw error;
     }
     const job = {
       id: crypto.randomUUID(),
@@ -71,7 +72,7 @@ export class JobManager {
     job.status = 'running';
     job.updatedAt = new Date().toISOString();
     this.persist(job);
-    const files = this.resolveFiles(episode);
+    const files = this.resolveFiles(episode, job.platforms);
     const stateBefore = readState(this.dataDir, episode.id);
     let successCount = 0;
     let failureCount = 0;
@@ -174,15 +175,24 @@ export class JobManager {
     if (this.activeJobId === job.id) this.activeJobId = null;
   }
 
-  resolveFiles(episode) {
-    const audio = resolveEpisodePath(episode.dir, episode.meta.audio);
-    const cover = resolveEpisodePath(episode.dir, episode.meta.cover);
-    let squareCover = resolveEpisodePath(episode.dir, episode.meta.cover_square);
-    if (!squareCover && cover) squareCover = cover;
-    for (const [name, file] of Object.entries({ audio, cover, squareCover })) {
+  resolveFiles(episode, platforms = []) {
+    const kinds = new Set(platforms.map((platform) => platformKind(platform)));
+    const needsAudio = kinds.has('audio');
+    const needsVideo = kinds.has('video');
+    const files = {};
+    const requireFile = (name, file) => {
       if (!file || !fs.existsSync(file)) throw new Error(`缺少 ${name} 文件，无法启动任务。`);
+      files[name] = file;
+    };
+    if (needsAudio || needsVideo) requireFile('cover', resolveEpisodePath(episode.dir, episode.meta.cover));
+    if (needsAudio) {
+      requireFile('audio', resolveEpisodePath(episode.dir, episode.meta.audio));
+      let squareCover = resolveEpisodePath(episode.dir, episode.meta.cover_square);
+      if (!squareCover && files.cover) squareCover = files.cover;
+      requireFile('squareCover', squareCover);
     }
-    return { audio, cover, squareCover };
+    if (needsVideo) requireFile('video', path.join(episode.dir, 'video.mp4'));
+    return files;
   }
 
   log(job, level, platform, message, data = {}) {

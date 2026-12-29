@@ -33,7 +33,7 @@ Usage:
   node bin/podcast-publisher.mjs doctor [--data-dir <dir>] [--json]
   node bin/podcast-publisher.mjs new --id <id> [--data-dir <dir>]
   node bin/podcast-publisher.mjs validate --id <id> [--data-dir <dir>] [--json] [--strict]
-  node bin/podcast-publisher.mjs prepare --id <id> [--platforms xiaoyuzhou,ximalaya,netease]
+  node bin/podcast-publisher.mjs prepare --id <id> [--platforms xiaoyuzhou,ximalaya,netease,bilibili,youtube]
   node bin/podcast-publisher.mjs publish --id <id> --confirm <id> [--platforms ...]
   node bin/podcast-publisher.mjs bundle [--id <id>] [--include-screenshots] [--data-dir <dir>]
 

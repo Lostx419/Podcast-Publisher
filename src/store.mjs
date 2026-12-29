@@ -4,17 +4,23 @@ import { assertEpisodeId, ensureDataDirs, episodeDir, resolveInside } from './pa
 import { readEpisodeMarkdown, writeEpisodeMarkdown } from './markdown.mjs';
 
 export const PLATFORMS = {
-  xiaoyuzhou: { id: 'xiaoyuzhou', name: '小宇宙' },
-  ximalaya: { id: 'ximalaya', name: '喜马拉雅' },
-  netease: { id: 'netease', name: '网易云音乐' },
+  xiaoyuzhou: { id: 'xiaoyuzhou', name: '小宇宙', kind: 'audio' },
+  ximalaya: { id: 'ximalaya', name: '喜马拉雅', kind: 'audio' },
+  netease: { id: 'netease', name: '网易云音乐', kind: 'audio' },
+  bilibili: { id: 'bilibili', name: 'Bilibili', kind: 'video' },
+  youtube: { id: 'youtube', name: 'YouTube', kind: 'video' },
 };
+
+export function platformKind(platform) {
+  return PLATFORMS[platform]?.kind || 'audio';
+}
 
 export function createDefaultShow() {
   return {
     id: 'my-show',
     name: '我的播客',
     defaults: {
-      platforms: ['xiaoyuzhou', 'ximalaya', 'netease'],
+      platforms: ['xiaoyuzhou', 'ximalaya', 'netease', 'bilibili', 'youtube'],
       publish_mode: 'draft_then_confirm',
       privacy: 'public',
       ai_generated: false,
@@ -41,6 +47,20 @@ export function createDefaultShow() {
           audio_max_bytes: 838860800,
           cover_min_px: 640,
           cover_max_bytes: 10485760,
+        },
+      },
+      bilibili: {
+        enabled: true,
+        limits: {
+          title_max_chars: 80,
+          description_max_chars: 2000,
+        },
+      },
+      youtube: {
+        enabled: true,
+        limits: {
+          title_max_chars: 100,
+          description_max_chars: 5000,
         },
       },
     },

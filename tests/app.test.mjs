@@ -43,6 +43,10 @@ test('local web API creates, validates, and exports an episode', async () => {
     assert.equal(bootstrap.show.name, '我的播客');
     assert.equal(typeof bootstrap.platform.hasFfmpeg, 'boolean');
     assert.equal(typeof bootstrap.mediaTools.ffmpeg.available, 'boolean');
+    assert.equal(bootstrap.platforms.bilibili.kind, 'video');
+    assert.equal(bootstrap.platforms.youtube.kind, 'video');
+    assert.ok(bootstrap.show.defaults.platforms.includes('bilibili'));
+    assert.ok(bootstrap.show.defaults.platforms.includes('youtube'));
 
     response = await fetch(base + '/api/episodes', { method: 'POST', headers: { ...headers, 'content-type': 'application/json' }, body: '{}' });
     assert.equal(response.status, 201);
