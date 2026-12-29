@@ -314,41 +314,42 @@ function youtubeAuthPill(auth, id = 'youtube-auth-status') {
 }
 
 function collectSettingsPayload(form) {
-  const value = (name) => String(form.get(name) || '').trim();
+  const data = form instanceof FormData ? form : new FormData(form);
+  const value = (name) => String(data.get(name) || '').trim();
   const target = value('xz_target');
   const idMatch = target.match(/\/podcast\/([^/?#]+)/i);
   const currentYoutube = state.bootstrap.show?.platforms?.youtube || {};
   const payload = {
     name: value('show_name') || '我的播客',
     defaults: {
-      publish_mode: form.get('default_publish_mode'),
-      privacy: form.get('default_privacy'),
+      publish_mode: data.get('default_publish_mode'),
+      privacy: data.get('default_privacy'),
     },
     platforms: {
       xiaoyuzhou: {
-        enabled: form.has('xz_enabled'), show_url: target,
+        enabled: data.has('xz_enabled'), show_url: target,
         podcast_id: idMatch ? idMatch[1] : (/^[A-Za-z0-9_-]{8,}$/.test(target) ? target : ''),
         podcast_name: value('xz_name'),
       },
       ximalaya: {
-        enabled: form.has('xm_enabled'), album_name: value('xm_album'),
+        enabled: data.has('xm_enabled'), album_name: value('xm_album'),
         limits: { title_max_chars: Number(value('xm_title_max') || 40) },
       },
       netease: {
-        enabled: form.has('ne_enabled'), podcast_name: value('ne_name'), voicelist_id: value('ne_voicelist'),
+        enabled: data.has('ne_enabled'), podcast_name: value('ne_name'), voicelist_id: value('ne_voicelist'),
       },
       bilibili: {
-        enabled: form.has('bi_enabled'), collection_id: value('bi_collection_id'), collection_name: value('bi_collection_name'),
+        enabled: data.has('bi_enabled'), collection_id: value('bi_collection_id'), collection_name: value('bi_collection_name'),
       },
       youtube: {
-        enabled: form.has('yt_enabled'), client_id: value('yt_client_id'), client_secret: value('yt_client_secret'),
+        enabled: data.has('yt_enabled'), client_id: value('yt_client_id'), client_secret: value('yt_client_secret'),
         playlist_id: value('yt_playlist_id'), playlist_name: value('yt_playlist_name'),
-        privacy_status: value('yt_privacy_status') || 'private', made_for_kids: form.has('yt_made_for_kids'),
+        privacy_status: value('yt_privacy_status') || 'private', made_for_kids: data.has('yt_made_for_kids'),
         category_id: String(currentYoutube.category_id || '22'),
       },
     },
   };
-  const showIdInput = form.querySelector('[name="show_id"]');
+  const showIdInput = form.querySelector?.('[name="show_id"]');
   if (showIdInput && !showIdInput.disabled) payload.id = value('show_id');
   return payload;
 }

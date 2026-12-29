@@ -232,3 +232,32 @@ test('youtube OAuth start, callback, status, check, and disconnect work', async 
     fs.rmSync(dataDir, { recursive: true, force: true });
   }
 });
+
+test('settings payload accepts the form element used by save and OAuth buttons', () => {
+  const source = fs.readFileSync(new URL('../public/app.js', import.meta.url), 'utf8');
+  const start = source.indexOf('function collectSettingsPayload(form) {');
+  const end = source.indexOf('\nasync function saveSettingsForm', start);
+  assert.ok(start >= 0 && end > start, 'collectSettingsPayload not found');
+  const snippet = source.slice(start, end);
+  class FakeFormData {
+    constructor(form) { this.values = form instanceof FakeFormData ? form.values : form.values; }
+    get(name) { return this.values.get(name); }
+    has(name) { return this.values.has(name); }
+  }
+  const values = new Map([
+    ['show_name', '测试播客'], ['default_publish_mode', 'draft_then_confirm'], ['default_privacy', 'public'],
+    ['yt_enabled', 'on'], ['yt_client_id', 'client-id'], ['yt_client_secret', 'client-secret'],
+    ['yt_privacy_status', 'private'],
+  ]);
+  const formElement = {
+    values,
+    querySelector(selector) { return selector.includes('show_id') ? { disabled: false } : null; },
+  };
+  const state = { bootstrap: { show: { platforms: { youtube: { category_id: '22' } } } } };
+  const collect = new Function('state', 'FormData', `${snippet}; return collectSettingsPayload;`)(state, FakeFormData);
+  const payload = collect(formElement);
+  assert.equal(payload.name, '测试播客');
+  assert.equal(payload.platforms.youtube.client_id, 'client-id');
+  assert.equal(payload.platforms.youtube.client_secret, 'client-secret');
+  assert.equal(payload.platforms.youtube.enabled, true);
+});
