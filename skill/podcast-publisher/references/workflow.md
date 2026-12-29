@@ -17,8 +17,10 @@ To be certain the folder is the repository root, check that `package.json`, `ser
 ```text
 episodes/101/episode.md
 episodes/101/audio.m4a
-episodes/101/cover.jpg
+episodes/101/cover-master.jpg
 episodes/101/cover-square.jpg
+episodes/101/video.mp4
+episodes/101/video.json
 episodes/101/media.json
 state/101.json
 ```

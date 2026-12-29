@@ -15,6 +15,8 @@ const state = {
   validation: null,
   activeJob: null,
   jobTimer: null,
+  videoTask: null,
+  videoTimer: null,
   crop: null,
   modalCleanup: null,
   previewUrls: [],
@@ -26,6 +28,12 @@ const STATUS_NAMES = {
   not_started: '未开始', preparing: '准备中', prepared: '待人工确认', publishing: '提交中',
   submitted: '已提交', submitted_unverified: '已提交待确认', published: '已发布', under_review: '审核中',
   failed: '失败', blocked_duplicate: '已阻止重复', skipped: '已跳过',
+};
+const VIDEO_PHASE_NAMES = {
+  'checking-sources': '读取源文件', rendering: '正在编码', probing: '核验输出', done: '已完成', failed: '失败',
+};
+const VIDEO_STALE_REASON_NAMES = {
+  audio: '音频已更换', cover: '16:9 主封面已更换', metadata: '视频来源记录缺失或损坏',
 };
 
 const $ = (selector, root = document) => root.querySelector(selector);
@@ -84,6 +92,9 @@ async function api(path, options = {}) {
     error.code = data?.code;
     error.validation = data?.validation;
     error.details = data?.details;
+    error.task = data?.task;
+    error.mediaTools = data?.mediaTools;
+    error.data = data;
     throw error;
   }
   return data;
@@ -187,12 +198,15 @@ async function loadEpisodeList() {
 
 async function openEpisode(id) {
   clearJobPolling();
+  clearVideoPolling();
   state.view = 'episode';
   state.validation = null;
   state.activeJob = null;
+  state.videoTask = null;
   try {
     const data = await api(`/api/episodes/${encodeURIComponent(id)}`);
     state.episode = data.episode;
+    state.videoTask = data.episode.videoTask || null;
     renderSidebar();
     renderEpisode();
     const recentActive = data.episode.lastJobs?.find((job) => ['queued', 'running'].includes(job.status)) || data.episode.lastJobs?.[0];
@@ -201,6 +215,7 @@ async function openEpisode(id) {
       if (['queued', 'running'].includes(recentActive.status)) startJobPolling(recentActive.id);
       else updateJobPanel(recentActive);
     }
+    if (state.videoTask && ['queued', 'running'].includes(state.videoTask.status)) startVideoPolling();
   } catch (err) {
     toast(err.message, 'error');
   }
@@ -208,9 +223,11 @@ async function openEpisode(id) {
 
 function showHome() {
   clearJobPolling();
+  clearVideoPolling();
   state.view = 'home';
   state.episode = null;
   state.validation = null;
+  state.videoTask = null;
   renderSidebar();
   renderHome();
 }
@@ -266,8 +283,10 @@ async function createEpisode() {
 
 function openView(view) {
   clearJobPolling();
+  clearVideoPolling();
   state.view = view;
   state.episode = null;
+  state.videoTask = null;
   renderSidebar();
   if (view === 'settings') renderSettings();
   else if (view === 'diagnostics') renderDiagnostics();
@@ -554,6 +573,10 @@ function renderEpisode() {
         </div>
       </div>
     </section>
+    <section class="card" id="video-card">
+      <div class="card-header"><h2>视频版</h2><span class="muted small-text">1920×1080 主封面 + 音频 → 1280×720 MP4</span></div>
+      <div id="video-panel"></div>
+    </section>
     <section class="card">
       <div class="card-header"><h2>检查结果</h2><button class="button small" id="validate-card-button">检查第 ${escapeHtml(episode.id)} 期</button></div>
       <div id="validation-panel"></div>
@@ -595,6 +618,7 @@ function renderEpisode() {
   bindDropzone($('#audio-drop'), (file) => uploadAudio(file), /\.(mp3|m4a|wav)$/i);
   bindDropzone($('#single-cover-panel'), (file) => uploadSingleCover(file), /\.(jpg|jpeg|png|webp|bmp)$/i);
   renderValidationPanel();
+  renderVideoPanel();
   const job = state.activeJob || episode.lastJobs?.[0] || null;
   updateJobPanel(job);
   loadEpisodePreviews();
@@ -626,6 +650,237 @@ async function loadEpisodePreviews() {
       image.src = url;
     } catch {}
   }
+}
+
+function formatEta(seconds) {
+  const value = Number(seconds);
+  if (!Number.isFinite(value) || value < 0) return '';
+  const rounded = Math.ceil(value);
+  if (rounded < 60) return `${rounded} 秒`;
+  return `${Math.floor(rounded / 60)} 分 ${rounded % 60} 秒`;
+}
+
+function videoSourceReadiness() {
+  const episode = state.episode;
+  const audio = Boolean(episode?.files?.audio?.exists && episode?.meta?.audio);
+  const cover = Boolean(
+    episode?.files?.cover?.exists
+    && episode?.meta?.cover
+    && Number(episode.media?.cover?.width) === 1920
+    && Number(episode.media?.cover?.height) === 1080,
+  );
+  return { audio, cover, ok: audio && cover };
+}
+
+function currentVideoTools() {
+  const tools = state.bootstrap?.mediaTools || {};
+  return {
+    ffmpeg: { available: Boolean(tools.ffmpeg?.available ?? state.bootstrap?.platform?.hasFfmpeg) },
+    ffprobe: { available: Boolean(tools.ffprobe?.available ?? state.bootstrap?.platform?.hasFfprobe) },
+  };
+}
+
+function videoOutputText(video) {
+  const actual = video.metadata?.actual || {};
+  const width = Number(actual.width) || 1280;
+  const height = Number(actual.height) || 720;
+  const videoCodec = String(actual.videoCodec || 'h264').toUpperCase();
+  const audioCodec = String(actual.audioCodec || 'aac').toUpperCase();
+  const audioKbps = Math.round((Number(actual.audioBitrateBps) || 128000) / 1000);
+  const durationSec = actual.durationSec ?? state.episode?.media?.audio?.durationSec;
+  const totalKbps = Number(actual.totalBitrateBps) > 0 ? Math.round(Number(actual.totalBitrateBps) / 1000) : null;
+  return [
+    `${width} × ${height}`,
+    `${videoCodec} / ${audioCodec} ${audioKbps} kbps`,
+    totalKbps ? `总码率约 ${totalKbps} kbps` : null,
+    formatDuration(durationSec),
+    formatBytes(video.sizeBytes),
+  ].filter(Boolean).join(' · ');
+}
+
+function videoPreviewHtml(video) {
+  if (!video?.exists) return '';
+  const episodeId = encodeURIComponent(state.episode.id);
+  const version = encodeURIComponent(video.metadata?.generatedAt || video.sizeBytes || 'current');
+  const url = `/api/episodes/${episodeId}/media?kind=video&token=${encodeURIComponent(token)}&t=${version}`;
+  return `<div class="video-preview-wrap"><video class="video-preview" controls preload="metadata" src="${escapeHtml(url)}"></video></div>
+    <div class="button-row" style="margin-top:10px"><a class="button small" href="${escapeHtml(url)}" download="video.mp4">下载 video.mp4</a><span class="muted small-text">首帧使用当前 16:9 主封面</span></div>`;
+}
+
+function videoProgressText(task) {
+  const parts = [];
+  if (task.percent != null && Number.isFinite(Number(task.percent))) parts.push(`${Math.round(Number(task.percent))}%`);
+  else parts.push('正在编码');
+  if (task.speed) parts.push(`速度 ${task.speed}`);
+  if (task.etaSec != null && Number.isFinite(Number(task.etaSec))) parts.push(`预计剩余 ${formatEta(task.etaSec)}`);
+  return parts.join(' · ');
+}
+
+function updateVideoProgressDom(task) {
+  const panel = $('#video-panel');
+  const status = $('.video-status', panel || document);
+  if (!panel || !status || status.dataset.taskId !== task.id) {
+    renderVideoPanel();
+    return;
+  }
+  const percent = task.percent != null && Number.isFinite(Number(task.percent))
+    ? Math.max(0, Math.min(100, Number(task.percent)))
+    : null;
+  const bar = $('#video-progress-bar', panel);
+  const meta = $('#video-progress-meta', panel);
+  const phase = $('#video-progress-phase', panel);
+  if (bar) {
+    bar.parentElement?.classList.toggle('indeterminate', percent == null);
+    bar.style.width = percent == null ? '' : `${percent}%`;
+  }
+  if (meta) meta.textContent = videoProgressText(task);
+  if (phase) phase.textContent = VIDEO_PHASE_NAMES[task.phase] || '正在生成';
+}
+
+function renderVideoPanel() {
+  const panel = $('#video-panel');
+  if (!panel || !state.episode) return;
+  const tools = currentVideoTools();
+  const ffmpegOk = tools.ffmpeg.available;
+  const ready = videoSourceReadiness();
+  const video = state.episode.video || { exists: false, fresh: false, staleReasons: [] };
+  const task = state.videoTask;
+  const running = Boolean(task && ['queued', 'running'].includes(task.status));
+  let statusHtml = '';
+
+  if (running) {
+    const percent = task.percent != null && Number.isFinite(Number(task.percent))
+      ? Math.max(0, Math.min(100, Number(task.percent)))
+      : null;
+    statusHtml = `<div class="video-status" data-task-id="${escapeHtml(task.id)}" data-status="${escapeHtml(task.status)}">
+      <div class="status-row"><div><strong>正在生成 720p 视频版</strong><div class="muted small-text">固定 H.264 + AAC，后台生成中</div></div><span class="pill info" id="video-progress-phase">${escapeHtml(VIDEO_PHASE_NAMES[task.phase] || '正在生成')}</span></div>
+      <div class="upload-progress video-progress ${percent == null ? 'indeterminate' : ''}"><span id="video-progress-bar" style="${percent == null ? '' : `width:${percent}%`}"></span></div>
+      <div class="video-progress-meta" id="video-progress-meta">${escapeHtml(videoProgressText(task))}</div>
+    </div>`;
+  } else if (task?.status === 'failed') {
+    statusHtml = `<div class="video-status">
+      <div class="status-row"><div><strong>视频生成失败</strong><div class="muted small-text">已有视频不会被删除，可以修正问题后重试</div></div><span class="pill error">失败</span></div>
+      <div class="error-text" style="margin-top:10px">${escapeHtml(task.code ? `[${task.code}] ` : '')}${escapeHtml(task.error || '未知错误')}</div>
+      ${task.details?.stderrTail ? `<details class="video-error-details"><summary>查看 FFmpeg 输出</summary><pre class="code">${escapeHtml(task.details.stderrTail)}</pre></details>` : ''}
+      <div class="button-row" style="margin-top:12px"><button class="button" id="video-generate-button" ${ffmpegOk && ready.ok ? '' : 'disabled'}>重新生成视频</button>${!ffmpegOk ? '<span class="muted small-text">需要先安装 FFmpeg</span>' : (!ready.ok ? '<span class="muted small-text">需要先准备音频和 1920×1080 主封面</span>' : '')}</div>
+    </div>`;
+  } else if (video.exists && video.fresh) {
+    statusHtml = `<div class="video-status">
+      <div class="status-row"><div><strong>视频版已生成</strong><div class="muted small-text">${escapeHtml(videoOutputText(video))}</div></div><span class="pill ok">可播放</span></div>
+      <div class="muted small-text" style="margin-top:8px">生成于 ${escapeHtml(formatDate(video.metadata?.generatedAt))} · 已记录音频和主封面的来源信息</div>
+      <div class="button-row" style="margin-top:12px"><button class="button small" id="video-generate-button" ${ffmpegOk && ready.ok ? '' : 'disabled'}>重新生成</button>${!ffmpegOk ? '<span class="muted small-text">当前未检测到 FFmpeg，无法重新生成</span>' : ''}</div>
+    </div>`;
+  } else if (!ffmpegOk) {
+    statusHtml = `<div class="video-status">
+      <div class="status-row"><div><strong>视频生成不可用</strong><div class="muted small-text">需要本机安装 FFmpeg</div></div><span class="pill error">FFmpeg 未安装</span></div>
+      <div class="issue warning" style="margin-top:12px"><span class="issue-level">安装</span><div>Windows 可在终端执行 <code>winget install Gyan.FFmpeg</code>；macOS 可用 <code>brew install ffmpeg</code>。安装后点击重新检测。</div></div>
+      <div class="button-row" style="margin-top:12px"><button class="button" id="video-refresh-tools-button">重新检测 FFmpeg</button></div>
+    </div>`;
+  } else if (video.exists) {
+    const reasons = (video.staleReasons || []).map((reason) => VIDEO_STALE_REASON_NAMES[reason] || reason).join('、') || '来源文件已变化';
+    statusHtml = `<div class="video-status">
+      <div class="status-row"><div><strong>视频版需要重新生成</strong><div class="muted small-text">${escapeHtml(videoOutputText(video))}</div></div><span class="pill warn">已过期</span></div>
+      <div class="issue warning" style="margin-top:12px"><span class="issue-level">变化</span><div>${escapeHtml(reasons)}。旧文件仍可预览，但建议重新生成后再用于视频平台上传。</div></div>
+      <div class="button-row" style="margin-top:12px"><button class="button" id="video-generate-button" ${ready.ok ? '' : 'disabled'}>重新生成视频</button>${!ready.ok ? '<span class="muted small-text">需要先准备音频和 1920×1080 主封面</span>' : ''}</div>
+    </div>`;
+  } else {
+    const missing = [];
+    if (!ready.audio) missing.push('音频');
+    if (!ready.cover) missing.push('1920×1080 主封面');
+    statusHtml = `<div class="video-status">
+      <div class="status-row"><div><strong>尚未生成视频版</strong><div class="muted small-text">输出 1280×720 · 30fps · H.264 低码率 · AAC 128 kbps</div></div><span class="pill muted">未生成</span></div>
+      <div class="muted small-text" style="margin-top:8px">${missing.length ? `还需要：${escapeHtml(missing.join('、'))}` : '将使用当前 16:9 主封面作为首帧和静态画面，生成与音频等长的 MP4。'}</div>
+      <div class="button-row" style="margin-top:12px"><button class="button primary" id="video-generate-button" ${ready.ok ? '' : 'disabled'}>生成 720p 视频</button>${missing.length ? '<span class="muted small-text">补全后再生成</span>' : ''}</div>
+    </div>`;
+  }
+
+  panel.innerHTML = `${statusHtml}${videoPreviewHtml(video)}`;
+  $('#video-generate-button')?.addEventListener('click', startVideoGeneration);
+  $('#video-refresh-tools-button')?.addEventListener('click', refreshVideoTools);
+}
+
+function clearVideoPolling() {
+  if (state.videoTimer) clearTimeout(state.videoTimer);
+  state.videoTimer = null;
+}
+
+async function refreshVideoTools() {
+  if (!state.episode) return;
+  try {
+    const data = await api(`/api/episodes/${encodeURIComponent(state.episode.id)}/video?refresh=1`);
+    state.videoTask = data.task || null;
+    state.episode.video = data.video;
+    if (data.mediaTools) {
+      state.bootstrap.mediaTools = data.mediaTools;
+      if (state.bootstrap.platform) {
+        state.bootstrap.platform.hasFfmpeg = Boolean(data.mediaTools.ffmpeg?.available);
+        state.bootstrap.platform.hasFfprobe = Boolean(data.mediaTools.ffprobe?.available);
+      }
+    }
+    renderVideoPanel();
+    if (data.mediaTools?.ffmpeg?.available) toast('已检测到 FFmpeg', 'success');
+    else toast('仍未检测到 FFmpeg，请确认安装后重新打开终端或启动程序', 'error');
+    if (state.videoTask && ['queued', 'running'].includes(state.videoTask.status)) startVideoPolling();
+  } catch (err) {
+    toast(err.message, 'error');
+  }
+}
+
+async function startVideoGeneration() {
+  if (!state.episode) return;
+  const button = $('#video-generate-button');
+  if (button) button.disabled = true;
+  try {
+    const data = await api(`/api/episodes/${encodeURIComponent(state.episode.id)}/video-generate`, { method: 'POST' });
+    state.videoTask = data.task;
+    state.episode.video = data.video;
+    if (data.mediaTools) state.bootstrap.mediaTools = data.mediaTools;
+    renderVideoPanel();
+    startVideoPolling();
+    toast('已开始生成 720p 视频版');
+  } catch (err) {
+    if (err.mediaTools) state.bootstrap.mediaTools = err.mediaTools;
+    if (err.task) {
+      state.videoTask = err.task;
+      startVideoPolling();
+    }
+    renderVideoPanel();
+    toast(err.message, 'error');
+  }
+}
+
+function startVideoPolling() {
+  clearVideoPolling();
+  if (!state.episode) return;
+  const episodeId = state.episode.id;
+  const poll = async () => {
+    if (state.view !== 'episode' || state.episode?.id !== episodeId) return;
+    try {
+      const data = await api(`/api/episodes/${encodeURIComponent(episodeId)}/video`);
+      if (state.view !== 'episode' || state.episode?.id !== episodeId) return;
+      const previous = state.videoTask;
+      state.videoTask = data.task || null;
+      state.episode.video = data.video;
+      if (data.mediaTools) state.bootstrap.mediaTools = data.mediaTools;
+      const active = state.videoTask && ['queued', 'running'].includes(state.videoTask.status);
+      if (active) {
+        if (previous?.id === state.videoTask.id) updateVideoProgressDom(state.videoTask);
+        else renderVideoPanel();
+        state.videoTimer = setTimeout(poll, 800);
+        return;
+      }
+      clearVideoPolling();
+      renderVideoPanel();
+      if (previous && ['queued', 'running'].includes(previous.status)) {
+        if (state.videoTask?.status === 'completed') toast('720p 视频版已生成', 'success');
+        else if (state.videoTask?.status === 'failed') toast(`视频生成失败：${state.videoTask.error || '未知错误'}`, 'error');
+      }
+    } catch (err) {
+      clearVideoPolling();
+      toast(`读取视频生成进度失败：${err.message}`, 'error');
+    }
+  };
+  state.videoTimer = setTimeout(poll, 350);
 }
 
 function collectEpisodeForm() {
@@ -1102,5 +1357,5 @@ $('#new-episode-button').addEventListener('click', createEpisode);
 $('#home-button').addEventListener('click', showHome);
 $('#quick-help-button').addEventListener('click', showHelp);
 $$('.nav-button').forEach((button) => button.addEventListener('click', () => openView(button.dataset.view)));
-window.addEventListener('beforeunload', () => { clearJobPolling(); revokePreviewUrls(); });
+window.addEventListener('beforeunload', () => { clearJobPolling(); clearVideoPolling(); revokePreviewUrls(); });
 boot();

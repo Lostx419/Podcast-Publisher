@@ -1,13 +1,13 @@
 #!/usr/bin/env node
 import fs from 'node:fs';
 import path from 'node:path';
-import { spawnSync } from 'node:child_process';
 import { defaultDataDir, ensureDataDirs } from '../src/paths.mjs';
 import { loadShow, createEpisode, listEpisodes } from '../src/store.mjs';
 import { validateEpisode } from '../src/validation.mjs';
 import { buildSupportBundle, cliVersion } from '../src/logs.mjs';
 import { findBrowserExecutable, sleep } from '../src/browser.mjs';
 import { JobManager } from '../src/jobs.mjs';
+import { detectMediaTools } from '../src/video.mjs';
 
 function parse(argv) {
   const out = { command: argv[0] || 'help', dataDir: defaultDataDir(), json: false, strict: false, includeScreenshots: false };
@@ -57,14 +57,16 @@ try {
   if (args.command === 'doctor') {
     const show = loadShow(args.dataDir);
     const browser = findBrowserExecutable();
-    const ffprobe = !spawnSync('ffprobe', ['-version'], { windowsHide: true, stdio: 'ignore' }).error;
+    const mediaTools = detectMediaTools();
     const result = {
       version: cliVersion(),
       dataDir: args.dataDir,
       node: process.version,
       platform: process.platform,
       browser,
-      ffprobe,
+      ffmpeg: mediaTools.ffmpeg.available,
+      ffprobe: mediaTools.ffprobe.available,
+      mediaTools,
       show: { id: show.id, name: show.name },
       episodes: listEpisodes(args.dataDir).length,
     };
@@ -74,6 +76,7 @@ try {
       console.log(`Data:    ${result.dataDir}`);
       console.log(`Node:    ${result.node}`);
       console.log(`Browser: ${result.browser || 'NOT FOUND (install Chrome or Edge)'}`);
+      console.log(`FFmpeg:  ${result.ffmpeg ? 'available (video generation ready)' : 'NOT FOUND (required for 720p video generation)'}`);
       console.log(`ffprobe: ${result.ffprobe ? 'available' : 'not installed (built-in probing will be used)'}`);
       console.log(`Show:    ${result.show.name} (${result.show.id})`);
       console.log(`Episodes:${result.episodes}`);
@@ -130,6 +133,7 @@ try {
     const result = buildSupportBundle(args.dataDir, {
       episodeId: args.id || null,
       includeScreenshots: args.includeScreenshots,
+      mediaTools: detectMediaTools(),
     });
     console.log(result.path);
     process.exit(0);

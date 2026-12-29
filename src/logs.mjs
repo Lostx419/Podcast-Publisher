@@ -5,6 +5,7 @@ import crypto from 'node:crypto';
 import { createZip } from './zip.mjs';
 import { readEpisode, readState } from './store.mjs';
 import { validateEpisode } from './validation.mjs';
+import { readVideoMetadata } from './video.mjs';
 
 function redactText(value, dataDir) {
   let text = String(value ?? '');
@@ -92,6 +93,7 @@ export function buildSupportBundle(dataDir, options = {}) {
     node: process.version,
     timezone: Intl.DateTimeFormat().resolvedOptions().timeZone,
     browser: options.browser || null,
+    mediaTools: options.mediaTools || null,
   });
 
   if (options.episodeId) {
@@ -110,6 +112,7 @@ export function buildSupportBundle(dataDir, options = {}) {
           audioSize: episode.media?.audio?.sizeBytes || null,
           audioDurationSec: episode.media?.audio?.durationSec || null,
           coverCrop: episode.media?.cover_crop || null,
+          video: readVideoMetadata(episode.dir),
         },
       });
       const validation = validateEpisode(dataDir, options.episodeId);

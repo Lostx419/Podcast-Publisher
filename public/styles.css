@@ -155,7 +155,21 @@ pre.code { background: #101828; color: #d0d5dd; padding: 13px; border-radius: 9p
 .cover-slot-control { display: flex; align-items: center; gap: 6px; color: var(--muted); font-size: 11px; }
 .cover-slot-control input[type="range"] { min-width: 0; width: 100%; padding: 0; }
 .cover-slot-control em { width: 36px; text-align: right; font-style: normal; color: var(--text); }
-.cover-slot-control select { min-width: 0; width: 100%; padding: 3px 5px; font-size: 11px; }@media (max-width: 900px) {
+.cover-slot-control select { min-width: 0; width: 100%; padding: 3px 5px; font-size: 11px; }
+.video-status { border: 1px solid var(--line); border-radius: 10px; background: var(--panel-soft); padding: 14px; }
+.video-progress { height: 8px; margin-top: 12px; }
+.video-progress.indeterminate > span { width: 35% !important; animation: video-progress-slide 1.1s ease-in-out infinite; }
+.video-progress-meta { color: var(--muted); font-size: 12px; margin-top: 7px; font-variant-numeric: tabular-nums; }
+.video-preview-wrap { margin-top: 16px; border-radius: 10px; overflow: hidden; background: #101828; aspect-ratio: 16 / 9; }
+.video-preview { display: block; width: 100%; height: 100%; background: #101828; }
+.video-error-details { margin-top: 10px; }
+.video-error-details summary { cursor: pointer; color: var(--muted); font-size: 12px; }
+.video-error-details pre.code { margin: 8px 0 0; max-height: 180px; }
+@keyframes video-progress-slide {
+  0% { transform: translateX(-110%); }
+  100% { transform: translateX(300%); }
+}
+@media (max-width: 900px) {
   #app { grid-template-columns: 1fr; }
   .sidebar { position: static; height: auto; min-height: 0; }
   .episode-list { max-height: 180px; }

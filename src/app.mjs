@@ -3,7 +3,6 @@ import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import os from 'node:os';
-import { spawnSync } from 'node:child_process';
 import { Readable } from 'node:stream';
 import { fileURLToPath } from 'node:url';
 import { ensureDataDirs, resolveInside, safeFileName } from './paths.mjs';
@@ -19,6 +18,7 @@ import { buildSupportBundle, logEvent, readRecentEvents, cliVersion } from './lo
 import { BrowserManager } from './browser.mjs';
 import { ADAPTERS, PLATFORM_META } from './adapters/index.mjs';
 import { JobManager } from './jobs.mjs';
+import { VIDEO_PROFILE, buildVideoSourceRecord, detectMediaTools, getVideoState, probeVideo, renderVideo } from './video.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const PUBLIC_DIR = path.resolve(__dirname, '..', 'public');
@@ -31,7 +31,13 @@ const MIME = {
   '.png': 'image/png',
   '.jpg': 'image/jpeg',
   '.jpeg': 'image/jpeg',
+  '.webp': 'image/webp',
+  '.bmp': 'image/bmp',
   '.svg': 'image/svg+xml',
+  '.mp3': 'audio/mpeg',
+  '.m4a': 'audio/mp4',
+  '.wav': 'audio/wav',
+  '.mp4': 'video/mp4',
 };
 
 function json(res, status, body) {
@@ -96,6 +102,55 @@ async function saveRawUpload(req, destination, maxBytes) {
   }
 }
 
+function serveMediaFile(req, res, filePath, { allowRanges = true } = {}) {
+  const stat = fs.statSync(filePath);
+  const total = stat.size;
+  const contentType = MIME[path.extname(filePath).toLowerCase()] || 'application/octet-stream';
+  const commonHeaders = {
+    'Content-Type': contentType,
+    'Accept-Ranges': allowRanges ? 'bytes' : 'none',
+    'Cache-Control': 'no-store',
+    'X-Content-Type-Options': 'nosniff',
+  };
+  const range = allowRanges ? String(req.headers.range || '').trim() : '';
+  if (range) {
+    const match = /^bytes=(\d*)-(\d*)$/.exec(range);
+    if (!match) {
+      res.writeHead(416, { ...commonHeaders, 'Content-Range': `bytes */${total}` });
+      return res.end();
+    }
+    let start = match[1] === '' ? null : Number(match[1]);
+    let end = match[2] === '' ? null : Number(match[2]);
+    if (start === null && end === null) {
+      res.writeHead(416, { ...commonHeaders, 'Content-Range': `bytes */${total}` });
+      return res.end();
+    }
+    if (start === null) {
+      start = Math.max(0, total - end);
+      end = total - 1;
+    } else if (end === null || end >= total) {
+      end = total - 1;
+    }
+    if (!Number.isInteger(start) || !Number.isInteger(end) || start > end || start >= total) {
+      res.writeHead(416, { ...commonHeaders, 'Content-Range': `bytes */${total}` });
+      return res.end();
+    }
+    res.writeHead(206, {
+      ...commonHeaders,
+      'Content-Range': `bytes ${start}-${end}/${total}`,
+      'Content-Length': end - start + 1,
+    });
+    if (req.method === 'HEAD') return res.end();
+    const stream = fs.createReadStream(filePath, { start, end });
+    stream.on('error', () => res.destroy());
+    return stream.pipe(res);
+  }
+  res.writeHead(200, { ...commonHeaders, 'Content-Length': total });
+  if (req.method === 'HEAD') return res.end();
+  const stream = fs.createReadStream(filePath);
+  stream.on('error', () => res.destroy());
+  return stream.pipe(res);
+}
 function resolveEpisodeFile(episode, value) {
   if (!value) return null;
   return path.isAbsolute(value) ? value : path.resolve(episode.dir, value);
@@ -118,8 +173,25 @@ function publicEpisode(dataDir, id) {
       cover: coverPath ? { path: coverPath, exists: fs.existsSync(coverPath), name: path.basename(coverPath) } : null,
       square: squarePath ? { path: squarePath, exists: fs.existsSync(squarePath), name: path.basename(squarePath) } : null,
     },
+    video: getVideoState(episode),
     lastJobs: [],
   };
+}
+
+function publicVideoTask(task) {
+  if (!task) return null;
+  return { ...task };
+}
+
+async function writeVideoMetadataAtomic(filePath, metadata) {
+  const temp = `${filePath}.tmp-${process.pid}-${crypto.randomBytes(4).toString('hex')}`;
+  await fs.promises.writeFile(temp, JSON.stringify(metadata, null, 2) + '\n', 'utf8');
+  try {
+    await fs.promises.rename(temp, filePath);
+  } catch {
+    await fs.promises.rm(filePath, { force: true });
+    await fs.promises.rename(temp, filePath);
+  }
 }
 
 function sanitizeCoverDesign(body) {
@@ -177,7 +249,132 @@ export function createPublisherApp(options = {}) {
   const token = crypto.randomBytes(24).toString('base64url');
   const browser = new BrowserManager(dataDir, { headless });
   const jobs = new JobManager({ dataDir, browser, headless });
+  const videoTasks = new Map();
+  let mediaTools = null;
   let actualPort = options.port ?? 4173;
+
+  function getMediaTools(refresh = false) {
+    if (refresh || !mediaTools) mediaTools = detectMediaTools();
+    return mediaTools;
+  }
+
+  function refreshMediaTools() {
+    return getMediaTools(true);
+  }
+
+  function updateVideoTask(episodeId, patch) {
+    const current = videoTasks.get(episodeId);
+    if (!current) return null;
+    const next = { ...current, ...patch, updatedAt: new Date().toISOString() };
+    videoTasks.set(episodeId, next);
+    return next;
+  }
+
+  function startVideoGenerationTask({ episode, audioPath, coverPath, tools }) {
+    const episodeId = episode.id;
+    const startedAt = new Date().toISOString();
+    const task = {
+      id: `video-${Date.now()}-${crypto.randomBytes(3).toString('hex')}`,
+      episodeId,
+      status: 'running',
+      phase: 'checking-sources',
+      percent: 0,
+      outTimeSec: null,
+      speed: null,
+      etaSec: null,
+      startedAt,
+      updatedAt: startedAt,
+      finishedAt: null,
+      error: null,
+      code: null,
+    };
+    videoTasks.set(episodeId, task);
+    const tempPath = path.join(episode.dir, `video-rendering-${crypto.randomBytes(4).toString('hex')}.mp4`);
+
+    void (async () => {
+      try {
+        const [sourceAudio, sourceCover] = await Promise.all([
+          buildVideoSourceRecord(audioPath),
+          buildVideoSourceRecord(coverPath),
+        ]);
+        updateVideoTask(episodeId, { phase: 'rendering' });
+        const sourceDuration = Number(episode.media?.audio?.durationSec);
+        const durationSec = Number.isFinite(sourceDuration) && sourceDuration > 0 ? sourceDuration : null;
+        const result = await renderVideo({
+          audioPath,
+          coverPath,
+          outputPath: path.join(episode.dir, 'video.mp4'),
+          tempPath,
+          durationSec,
+          tools,
+          onProgress: (progress) => {
+            if (videoTasks.get(episodeId)?.status !== 'running') return;
+            updateVideoTask(episodeId, {
+              phase: 'rendering',
+              percent: progress.percent == null ? null : Number(Math.max(0, Math.min(100, progress.percent)).toFixed(1)),
+              outTimeSec: progress.outTimeSec,
+              speed: progress.speed,
+              etaSec: progress.etaSec,
+            });
+          },
+        });
+        updateVideoTask(episodeId, { phase: 'probing', percent: 100, etaSec: 0 });
+        const actual = probeVideo(result.outputPath, { durationSec }, tools);
+        const metadata = {
+          version: 1,
+          generatedAt: new Date().toISOString(),
+          file: 'video.mp4',
+          sourceAudio,
+          sourceCover,
+          profile: VIDEO_PROFILE,
+          actual,
+          ffmpegVersion: result.ffmpegVersion,
+        };
+        await writeVideoMetadataAtomic(path.join(episode.dir, 'video.json'), metadata);
+        const finishedAt = new Date().toISOString();
+        updateVideoTask(episodeId, {
+          status: 'completed',
+          phase: 'done',
+          percent: 100,
+          etaSec: 0,
+          finishedAt,
+        });
+        logEvent(dataDir, {
+          level: 'info',
+          scope: 'video',
+          message: 'Episode video generated',
+          episodeId,
+          sizeBytes: result.sizeBytes,
+          durationSec: actual?.durationSec ?? durationSec,
+          width: actual?.width ?? VIDEO_PROFILE.width,
+          height: actual?.height ?? VIDEO_PROFILE.height,
+        });
+      } catch (err) {
+        await fs.promises.rm(tempPath, { force: true }).catch(() => {});
+        const details = err.details ? { ...err.details } : null;
+        if (details?.stderrTail) details.stderrTail = String(details.stderrTail).slice(-4000);
+        const finishedAt = new Date().toISOString();
+        updateVideoTask(episodeId, {
+          status: 'failed',
+          phase: 'failed',
+          finishedAt,
+          error: err.message || '视频生成失败。',
+          code: err.code || 'VIDEO_GENERATION_FAILED',
+          details,
+        });
+        logEvent(dataDir, {
+          level: 'error',
+          scope: 'video',
+          message: err.message || 'Video generation failed',
+          episodeId,
+          code: err.code || 'VIDEO_GENERATION_FAILED',
+          details,
+        });
+      }
+    })();
+
+    return task;
+  }
 
   const server = http.createServer(async (req, res) => {
     try {
@@ -210,16 +407,27 @@ export function createPublisherApp(options = {}) {
       }
 
       if (!pathname.startsWith('/api/')) return textResponse(res, 404, 'Not found');
-      if (!tokenMatches(String(req.headers['x-publisher-token'] || ''), token)) return json(res, 403, { error: '无效的本地访问令牌。' });
+      const isReadonlyMedia = (req.method === 'GET' || req.method === 'HEAD')
+        && /^\/api\/episodes\/[^/]+\/media$/.test(pathname);
+      const suppliedToken = String(req.headers['x-publisher-token'] || (isReadonlyMedia ? url.searchParams.get('token') || '' : ''));
+      if (!tokenMatches(suppliedToken, token)) return json(res, 403, { error: '无效的本地访问令牌。' });
 
       if (req.method === 'GET' && pathname === '/api/bootstrap') {
         const show = loadShow(dataDir);
         const browserStatus = await browser.status();
-        const hasFfprobe = !spawnSync('ffprobe', ['-version'], { windowsHide: true, stdio: 'ignore' }).error;
+        const tools = getMediaTools();
         return json(res, 200, {
           version: cliVersion(),
           dataDir,
-          platform: { os: process.platform, arch: process.arch, node: process.version, hasFfprobe, timezone: Intl.DateTimeFormat().resolvedOptions().timeZone },
+          platform: {
+            os: process.platform,
+            arch: process.arch,
+            node: process.version,
+            hasFfprobe: tools.ffprobe.available,
+            hasFfmpeg: tools.ffmpeg.available,
+            timezone: Intl.DateTimeFormat().resolvedOptions().timeZone,
+          },
+          mediaTools: tools,
           show,
           episodes: listEpisodes(dataDir),
           platforms: PLATFORM_META,
@@ -278,6 +486,7 @@ export function createPublisherApp(options = {}) {
           jobId: body.jobId ? String(body.jobId) : null,
           includeScreenshots: Boolean(body.includeScreenshots),
           browser: await browser.status(),
+          mediaTools: getMediaTools(),
         });
         return json(res, 200, { ...bundle, downloadPath: `/api/support-download?file=${encodeURIComponent(bundle.filename)}` });
       }
@@ -324,24 +533,77 @@ export function createPublisherApp(options = {}) {
         let episode = readEpisode(dataDir, id);
         if (!episode) return json(res, 404, { error: `找不到第 ${id} 期节目。` });
 
-        if (req.method === 'GET' && action === 'media') {
+        if ((req.method === 'GET' || req.method === 'HEAD') && action === 'media') {
           const kind = String(url.searchParams.get('kind') || '');
-          const field = kind === 'cover' ? episode.meta.cover : kind === 'square' ? episode.meta.cover_square : kind === 'audio' ? episode.meta.audio : null;
+          const field = kind === 'cover'
+            ? episode.meta.cover
+            : kind === 'square'
+              ? episode.meta.cover_square
+              : kind === 'audio'
+                ? episode.meta.audio
+                : kind === 'video'
+                  ? 'video.mp4'
+                  : null;
           if (!field) return json(res, 404, { error: '找不到对应的媒体文件。' });
           const filePath = resolveEpisodeFile(episode, field);
           if (!filePath || !fs.existsSync(filePath)) return json(res, 404, { error: '媒体文件不存在。' });
-          const data = fs.readFileSync(filePath);
-          res.writeHead(200, {
-            'Content-Type': MIME[path.extname(filePath).toLowerCase()] || 'application/octet-stream',
-            'Content-Length': data.length,
-            'Cache-Control': 'no-store',
-            'X-Content-Type-Options': 'nosniff',
-          });
-          return res.end(data);
+          return serveMediaFile(req, res, filePath, { allowRanges: true });
         }
+
+        if (req.method === 'GET' && action === 'video') {
+          const tools = url.searchParams.get('refresh') === '1' ? refreshMediaTools() : getMediaTools();
+          return json(res, 200, {
+            video: getVideoState(episode),
+            task: publicVideoTask(videoTasks.get(id)),
+            mediaTools: tools,
+            profile: VIDEO_PROFILE,
+          });
+        }
+
+        if (req.method === 'POST' && action === 'video-generate') {
+          const active = videoTasks.get(id);
+          if (active && ['queued', 'running'].includes(active.status)) {
+            return json(res, 409, {
+              error: '这一期的视频正在生成，请等待当前任务完成。',
+              code: 'VIDEO_IN_PROGRESS',
+              task: publicVideoTask(active),
+            });
+          }
+          const tools = refreshMediaTools();
+          if (!tools.ffmpeg.available) {
+            return json(res, 503, {
+              error: '未检测到 FFmpeg。请先安装 FFmpeg，再点击“重新检测”。',
+              code: 'FFMPEG_NOT_FOUND',
+              mediaTools: tools,
+            });
+          }
+          const audioPath = resolveEpisodeFile(episode, episode.meta.audio);
+          if (!audioPath || !fs.existsSync(audioPath)) {
+            return json(res, 400, { error: '请先上传音频，再生成视频版。', code: 'AUDIO_REQUIRED' });
+          }
+          const coverPath = resolveEpisodeFile(episode, episode.meta.cover);
+          if (!coverPath || !fs.existsSync(coverPath)) {
+            return json(res, 400, { error: '请先生成 1920×1080 主封面，再生成视频版。', code: 'COVER_REQUIRED' });
+          }
+          let coverDims = null;
+          try { coverDims = readImageDimensions(coverPath); } catch {}
+          if (coverDims?.width !== 1920 || coverDims?.height !== 1080) {
+            return json(res, 400, { error: '视频版必须使用 1920×1080 主封面。', code: 'COVER_SIZE_INVALID' });
+          }
+          const task = startVideoGenerationTask({ episode, audioPath, coverPath, tools });
+          logEvent(dataDir, { level: 'info', scope: 'video', message: 'Episode video generation started', episodeId: id });
+          return json(res, 202, {
+            video: getVideoState(episode),
+            task: publicVideoTask(task),
+            mediaTools: tools,
+            profile: VIDEO_PROFILE,
+          });
+        }
+
         if (req.method === 'GET' && !action) {
           const result = publicEpisode(dataDir, id);
           result.lastJobs = jobs.list(id).slice(0, 8);
+          result.videoTask = publicVideoTask(videoTasks.get(id));
           return json(res, 200, { episode: result });
         }
 

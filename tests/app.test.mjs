@@ -41,6 +41,8 @@ test('local web API creates, validates, and exports an episode', async () => {
     assert.equal(response.status, 200);
     const bootstrap = await response.json();
     assert.equal(bootstrap.show.name, '我的播客');
+    assert.equal(typeof bootstrap.platform.hasFfmpeg, 'boolean');
+    assert.equal(typeof bootstrap.mediaTools.ffmpeg.available, 'boolean');
 
     response = await fetch(base + '/api/episodes', { method: 'POST', headers: { ...headers, 'content-type': 'application/json' }, body: '{}' });
     assert.equal(response.status, 201);
@@ -61,6 +63,27 @@ test('local web API creates, validates, and exports an episode', async () => {
     response = await fetch(base + '/api/episodes/1/cover?name=cover.png', { method: 'POST', headers, body: pngBuffer(1920, 1080) });
     assert.equal(response.status, 200, await response.clone().text());
     assert.equal((await response.json()).cover.needsCrop, true);
+
+    const mediaUrl = `${base}/api/episodes/1/media?kind=cover&token=${encodeURIComponent(token)}`;
+    response = await fetch(mediaUrl);
+    assert.equal(response.status, 200);
+    const mediaBytes = Buffer.from(await response.arrayBuffer());
+    assert.ok(mediaBytes.length > 10);
+
+    response = await fetch(mediaUrl, { headers: { range: 'bytes=0-9' } });
+    assert.equal(response.status, 206);
+    assert.match(response.headers.get('content-range') || '', /^bytes 0-9\/\d+$/);
+    assert.equal((await response.arrayBuffer()).byteLength, 10);
+
+    response = await fetch(`${base}/api/episodes/1?token=${encodeURIComponent(token)}`);
+    assert.equal(response.status, 403);
+
+    response = await fetch(base + '/api/episodes/1/video', { headers });
+    assert.equal(response.status, 200);
+    const videoState = await response.json();
+    assert.equal(videoState.video.exists, false);
+    assert.equal(videoState.profile.width, 1280);
+    assert.equal(videoState.profile.height, 720);
 
     const coverDesign = {
       templateId: 'four-grid',
