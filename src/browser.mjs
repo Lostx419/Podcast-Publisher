@@ -57,9 +57,23 @@ export async function createPage(port, url = 'about:blank') {
   return response.json();
 }
 
+export async function closePage(port, id) {
+  try {
+    const response = await fetch(`http://127.0.0.1:${port}/json/close/${encodeURIComponent(id)}`, {
+      signal: AbortSignal.timeout(3000),
+    });
+    return response.ok;
+  } catch {
+    return false;
+  }
+}
+
 class CdpConnection {
-  constructor(webSocketUrl) {
+  constructor(webSocketUrl, options = {}) {
     this.webSocketUrl = webSocketUrl;
+    this.createWebSocket = options.createWebSocket || ((url) => new WebSocket(url));
+    this.handshakeTimeoutMs = Number(options.handshakeTimeoutMs) || 8000;
+    this.commandTimeoutMs = Number(options.commandTimeoutMs) || 30000;
     this.ws = null;
     this.nextId = 1;
     this.pending = new Map();
@@ -68,55 +82,64 @@ class CdpConnection {
     this.events = [];
   }
 
+  isOpen() {
+    return Boolean(this.ws && this.ws.readyState === WebSocket.OPEN);
+  }
+
   async connect() {
-    this.ws = new WebSocket(this.webSocketUrl);
-    await new Promise((resolve, reject) => {
-      const timer = setTimeout(() => reject(new Error('Timed out connecting to browser tab.')), 8000);
-      this.ws.addEventListener('open', () => { clearTimeout(timer); resolve(); }, { once: true });
-      this.ws.addEventListener('error', (event) => { clearTimeout(timer); reject(new Error(event?.message || 'Browser tab WebSocket error.')); }, { once: true });
-    });
-    this.ws.addEventListener('message', (event) => {
-      let message;
-      try { message = JSON.parse(event.data); } catch { return; }
-      if (message.id && this.pending.has(message.id)) {
-        const { resolve, reject } = this.pending.get(message.id);
-        this.pending.delete(message.id);
-        if (message.error) reject(new Error(message.error.message || JSON.stringify(message.error)));
-        else resolve(message.result || {});
-        return;
-      }
-      if (message.method) {
-        this.events.push(message);
-        if (message.method === 'Runtime.executionContextCreated') {
-          const context = message.params?.context;
-          if (context?.id) this.contexts.set(context.id, context);
-        } else if (message.method === 'Runtime.executionContextDestroyed') {
-          this.contexts.delete(message.params?.executionContextId);
-        } else if (message.method === 'Runtime.executionContextsCleared') {
-          this.contexts.clear();
+    this.ws = this.createWebSocket(this.webSocketUrl);
+    try {
+      await new Promise((resolve, reject) => {
+        const timer = setTimeout(() => reject(new Error('Timed out connecting to browser tab.')), this.handshakeTimeoutMs);
+        this.ws.addEventListener('open', () => { clearTimeout(timer); resolve(); }, { once: true });
+        this.ws.addEventListener('error', (event) => { clearTimeout(timer); reject(new Error(event?.message || 'Browser tab WebSocket error.')); }, { once: true });
+      });
+      this.ws.addEventListener('message', (event) => {
+        let message;
+        try { message = JSON.parse(event.data); } catch { return; }
+        if (message.id && this.pending.has(message.id)) {
+          const { resolve, reject } = this.pending.get(message.id);
+          this.pending.delete(message.id);
+          if (message.error) reject(new Error(message.error.message || JSON.stringify(message.error)));
+          else resolve(message.result || {});
+          return;
         }
-        for (const waiter of [...this.waiters]) {
-          if (waiter.method === message.method && (!waiter.predicate || waiter.predicate(message.params))) {
-            clearTimeout(waiter.timer);
-            this.waiters.delete(waiter);
-            waiter.resolve(message.params);
+        if (message.method) {
+          this.events.push(message);
+          if (message.method === 'Runtime.executionContextCreated') {
+            const context = message.params?.context;
+            if (context?.id) this.contexts.set(context.id, context);
+          } else if (message.method === 'Runtime.executionContextDestroyed') {
+            this.contexts.delete(message.params?.executionContextId);
+          } else if (message.method === 'Runtime.executionContextsCleared') {
+            this.contexts.clear();
+          }
+          for (const waiter of [...this.waiters]) {
+            if (waiter.method === message.method && (!waiter.predicate || waiter.predicate(message.params))) {
+              clearTimeout(waiter.timer);
+              this.waiters.delete(waiter);
+              waiter.resolve(message.params);
+            }
           }
         }
-      }
-    });
-    await this.send('Page.enable');
-    await this.send('Runtime.enable');
+      });
+      await this.send('Page.enable', {}, this.handshakeTimeoutMs);
+      await this.send('Runtime.enable', {}, this.handshakeTimeoutMs);
+    } catch (err) {
+      this.close();
+      throw err;
+    }
     await sleep(250);
   }
 
-  send(method, params = {}) {
-    if (!this.ws || this.ws.readyState !== WebSocket.OPEN) return Promise.reject(new Error('Browser tab connection is closed.'));
+  send(method, params = {}, timeoutMs = this.commandTimeoutMs) {
+    if (!this.isOpen()) return Promise.reject(new Error('Browser tab connection is closed.'));
     const id = this.nextId++;
     return new Promise((resolve, reject) => {
       const timer = setTimeout(() => {
         this.pending.delete(id);
         reject(new Error(`Browser command timed out: ${method}`));
-      }, 30000);
+      }, timeoutMs);
       this.pending.set(id, {
         resolve: (value) => { clearTimeout(timer); resolve(value); },
         reject: (error) => { clearTimeout(timer); reject(error); },
@@ -164,13 +187,23 @@ export class PageSession {
   }
 
   async connect() {
-    if (!this.connection) {
-      const pages = await listPages(this.browser.port);
-      const target = pages.find((item) => item.id === this.id);
-      if (!target) throw new Error('Browser tab no longer exists.');
-      this.target = target;
-      this.connection = new CdpConnection(target.webSocketDebuggerUrl);
-      await this.connection.connect();
+    if (this.connection?.isOpen()) return this;
+    if (this.connection) await this.closeConnection();
+    const pages = await this.browser.listPagesImpl(this.browser.port);
+    const target = pages.find((item) => item.id === this.id);
+    if (!target) throw new Error('Browser tab no longer exists.');
+    this.target = target;
+    const connection = new CdpConnection(target.webSocketDebuggerUrl, {
+      createWebSocket: this.browser.createWebSocket,
+      handshakeTimeoutMs: this.browser.handshakeTimeoutMs,
+      commandTimeoutMs: this.browser.commandTimeoutMs,
+    });
+    try {
+      await connection.connect();
+      this.connection = connection;
+    } catch (err) {
+      connection.close();
+      throw err;
     }
     return this;
   }
@@ -288,6 +321,12 @@ export class BrowserManager {
     this.profileDir = path.join(this.dataDir, 'browser-profile');
     this.sessionFile = path.join(this.dataDir, 'browser-session.json');
     this.headless = Boolean(options.headless);
+    this.listPagesImpl = options.listPages || listPages;
+    this.createPageImpl = options.createPage || createPage;
+    this.closePageImpl = options.closePage || closePage;
+    this.createWebSocket = options.createWebSocket || ((url) => new WebSocket(url));
+    this.handshakeTimeoutMs = Number(options.handshakeTimeoutMs) || 6000;
+    this.commandTimeoutMs = Number(options.commandTimeoutMs) || 30000;
     this.port = null;
     this.pages = new Map();
   }
@@ -356,16 +395,31 @@ export class BrowserManager {
 
   async openPage(url, match = null) {
     const info = await this.ensureRunning();
-    const pages = await listPages(info.port);
+    const pages = await this.listPagesImpl(info.port);
     let target = null;
     if (match) {
       const re = match instanceof RegExp ? match : new RegExp(match, 'i');
       target = pages.find((item) => re.test(item.url));
     }
-    if (!target) target = await createPage(info.port, url);
+    if (target) {
+      const existing = new PageSession(this, target);
+      try {
+        await existing.connect();
+      } catch {
+        await existing.closeConnection();
+        await this.closePageImpl(info.port, target.id);
+        await sleep(250);
+        target = null;
+      }
+      if (target) {
+        if (target.url !== url && url) await existing.navigate(url);
+        await existing.bringToFront();
+        return existing;
+      }
+    }
+    target = await this.createPageImpl(info.port, url);
     const session = new PageSession(this, target);
     await session.connect();
-    if (target.url !== url && url) await session.navigate(url);
     await session.bringToFront();
     return session;
   }
@@ -374,12 +428,19 @@ export class BrowserManager {
     const info = await this.status();
     if (!info.running) return null;
     const re = match instanceof RegExp ? match : new RegExp(match, 'i');
-    const pages = await listPages(info.port);
+    const pages = await this.listPagesImpl(info.port);
     const target = pages.find((item) => re.test(item.url));
     if (!target) return null;
     const session = new PageSession(this, target);
-    await session.connect();
-    return session;
+    try {
+      await session.connect();
+      return session;
+    } catch (err) {
+      await session.closeConnection();
+      const error = new Error(`浏览器标签页无响应（${err.message}），请重新准备后再试。`);
+      error.code = 'BROWSER_PAGE_UNRESPONSIVE';
+      throw error;
+    }
   }
 
   async captureScreenshot(pageSession) {
