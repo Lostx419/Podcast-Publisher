@@ -26,6 +26,8 @@
 ## 环境要求
 
 - Node.js **22 或更新版本**（本项目没有 npm 依赖，不需要 `npm install`）
+  - Windows 双击 `start.cmd` 时，如果未检测到 Node.js 22+ 且系统提供 `winget`，会尝试自动安装 Node.js LTS，过程中可能弹出 Windows 权限确认。
+  - 如果不希望自动安装，可在运行前设置环境变量 `PODCAST_PUBLISHER_NO_AUTO_INSTALL=1`。
 - Google Chrome、Microsoft Edge 或其他 Chromium 浏览器
 - Windows 10/11、macOS 或 Linux（第一版重点验证 Windows）
 - 可选：`ffprobe`。没有安装时内置解析器会处理 MP3、M4A 和 WAV
@@ -40,7 +42,7 @@
 start.cmd
 ```
 
-脚本会启动本地服务，并自动用默认浏览器打开：
+脚本会检查 Node.js 22+；缺失时优先通过 `winget` 自动安装，然后启动本地服务，并自动用默认浏览器打开：
 
 ```text
 http://127.0.0.1:4173
