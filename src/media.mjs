@@ -309,6 +309,10 @@ function probeMp3(filePath) {
 export function probeAudio(filePath, reportedDurationSec) {
   const stat = fs.statSync(filePath);
   const ext = path.extname(filePath).toLowerCase();
+  if (ext === '.wav') {
+    const wav = probeWav(filePath);
+    if (wav) return { ...wav, sizeBytes: stat.size };
+  }
   const ff = probeWithFfprobe(filePath);
   if (ff) return { ...ff, sizeBytes: stat.size };
   let info = ext === '.wav' ? probeWav(filePath) : ext === '.m4a' ? probeM4a(filePath) : ext === '.mp3' ? probeMp3(filePath) : null;

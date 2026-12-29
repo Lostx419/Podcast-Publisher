@@ -1,3 +1,12 @@
+import {
+  COVER_MASTER,
+  COVER_TEMPLATES,
+  FOUR_GRID_TEMPLATE_ID,
+  SINGLE_TEMPLATE_ID,
+  buildDesignMetadata,
+  drawSingleCover,
+} from './cover-templates.js';
+import { openFourGridEditor } from './cover-editor.js';
 const token = document.querySelector('meta[name="publisher-token"]').content;
 const state = {
   bootstrap: null,
@@ -7,6 +16,7 @@ const state = {
   activeJob: null,
   jobTimer: null,
   crop: null,
+  modalCleanup: null,
   previewUrls: [],
 };
 
@@ -109,8 +119,18 @@ function toast(message, type = '') {
   setTimeout(() => item.remove(), 4200);
 }
 
+function runModalCleanup() {
+  if (typeof state.modalCleanup === 'function') {
+    try { state.modalCleanup(); } catch {}
+  }
+  state.modalCleanup = null;
+  if (state.crop?.objectUrl) URL.revokeObjectURL(state.crop.objectUrl);
+  state.crop = null;
+}
+
 function showModal(content, { wide = false } = {}) {
   const root = $('#modal-root');
+  if (root.innerHTML.trim()) runModalCleanup();
   root.innerHTML = `<div class="modal-backdrop"><div class="modal ${wide ? 'wide' : ''}">${content}</div></div>`;
   const backdrop = $('.modal-backdrop', root);
   backdrop.addEventListener('mousedown', (event) => { if (event.target === backdrop) closeModal(); });
@@ -119,8 +139,7 @@ function showModal(content, { wide = false } = {}) {
 
 function closeModal() {
   $('#modal-root').innerHTML = '';
-  if (state.crop?.objectUrl) URL.revokeObjectURL(state.crop.objectUrl);
-  state.crop = null;
+  runModalCleanup();
 }
 
 function renderIssue(issue) {
@@ -471,6 +490,9 @@ function renderEpisode() {
   const hasSquare = Boolean(episode.files?.square?.exists && meta.cover_square);
   const hasCover = Boolean(episode.files?.cover?.exists);
   const squareReady = hasSquare || (episode.media?.cover?.width && episode.media.cover.width === episode.media.cover.height && episode.files?.cover?.exists && !meta.cover_square);
+  const coverDesign = episode.media?.cover_design || null;
+  const selectedTemplate = coverDesign?.templateId === FOUR_GRID_TEMPLATE_ID ? FOUR_GRID_TEMPLATE_ID : SINGLE_TEMPLATE_ID;
+  const selectedTemplateName = COVER_TEMPLATES[selectedTemplate]?.name || '单图模板';
   $('#breadcrumb').textContent = `第 ${episode.id} 期`;
   $('#main-content').innerHTML = `
     <div class="section-title"><div><h1>第 ${escapeHtml(episode.id)} 期</h1><div class="muted small-text" style="margin-top:5px">${escapeHtml(meta.title || '尚未填写标题')}</div></div><div class="button-row"><button class="button ghost small" id="episode-home-button">返回列表</button></div></div>
@@ -495,15 +517,40 @@ function renderEpisode() {
       </div>
     </section>
     <section class="card">
-      <div class="card-header"><h2>封面</h2><span class="muted small-text">原始横图会保留，发布统一使用确认后的方图</span></div>
+      <div class="card-header"><h2>封面</h2><span class="muted small-text">先确认 1920×1080 主封面，再从主封面裁出 1080×1080 方图</span></div>
       <div class="grid-2">
         <div class="media-drop" id="cover-drop">
-          <div class="button-row"><label class="button" for="cover-file-input">选择横图封面</label><input id="cover-file-input" type="file" accept=".jpg,.jpeg,.png,.webp,.bmp,image/*" style="display:none"><span class="muted small-text">JPG / PNG / WebP / BMP</span></div>
-          <div class="media-preview"><img id="cover-original-preview" alt="原始封面" style="${hasCover ? '' : 'display:none'}"><div class="file-meta"><strong>${escapeHtml(episode.media?.cover?.width ? `${episode.media.cover.width} × ${episode.media.cover.height}` : (hasCover ? '原始封面' : '尚未上传'))}</strong><span class="muted small-text">${hasCover ? '用于再次调整裁切' : '提供横图即可，不需要提前制作方图'}</span></div></div>
+          <div class="form-row cover-template-row">
+            <label for="cover-template-select">封面模板</label>
+            <select id="cover-template-select">
+              <option value="${SINGLE_TEMPLATE_ID}" ${selectedTemplate === SINGLE_TEMPLATE_ID ? 'selected' : ''}>单图模板</option>
+              <option value="${FOUR_GRID_TEMPLATE_ID}" ${selectedTemplate === FOUR_GRID_TEMPLATE_ID ? 'selected' : ''}>四图模板（斜切）</option>
+            </select>
+          </div>
+          <div id="single-cover-panel" class="cover-template-panel" style="${selectedTemplate === SINGLE_TEMPLATE_ID ? '' : 'display:none'}">
+            <div class="button-row"><label class="button" for="cover-file-input">选择 1 张图片</label><input id="cover-file-input" type="file" accept=".jpg,.jpeg,.png,.webp,.bmp,image/*" style="display:none"><span class="muted small-text">JPG / PNG / WebP / BMP · 自动裁切铺满 16:9</span></div>
+          </div>
+          <div id="four-cover-panel" class="cover-template-panel" style="${selectedTemplate === FOUR_GRID_TEMPLATE_ID ? '' : 'display:none'}">
+            <div class="button-row"><label class="button" for="four-cover-file-input">选择 4 张图片</label><input id="four-cover-file-input" type="file" accept=".jpg,.jpeg,.png,.webp,.bmp,image/*" multiple style="display:none"><span class="muted small-text">进入四图工作台拖动、缩放、交换位置</span></div>
+          </div>
           <div id="cover-upload-progress" class="upload-progress" style="display:none"><span></span></div>
+          <div class="media-preview">
+            <img id="cover-original-preview" class="cover-master-preview" alt="16:9 主封面" style="${hasCover ? '' : 'display:none'}">
+            <div class="file-meta">
+              <strong>${escapeHtml(episode.media?.cover?.width ? `${episode.media.cover.width} × ${episode.media.cover.height}` : (hasCover ? '16:9 主封面' : '尚未生成主封面'))}</strong>
+              <span class="muted small-text">${hasCover ? `当前模板：${escapeHtml(selectedTemplateName)} · 主封面用于视频和裁方图` : '单图会自动裁切铺满 16:9；四图使用 1920×1080 斜切模板'}</span>
+            </div>
+          </div>
         </div>
         <div class="media-drop">
-          <div class="media-preview"><img id="square-cover-preview" alt="方形封面" style="${hasSquare ? '' : 'display:none'}"><div class="file-meta"><strong>${squareReady ? '方形封面已确认' : '尚未确认方形裁切'}</strong><span class="muted small-text">${squareReady ? '将用于三个平台' : '上传横图后拖动方框选择区域'}</span><div class="button-row" style="margin-top:9px">${hasCover ? '<button class="button small" id="recrop-button">重新裁切封面</button>' : ''}</div></div></div>
+          <div class="media-preview">
+            <img id="square-cover-preview" alt="方形封面" style="${hasSquare ? '' : 'display:none'}">
+            <div class="file-meta">
+              <strong>${squareReady ? '方形封面已确认' : '尚未确认方形裁切'}</strong>
+              <span class="muted small-text">${squareReady ? '将用于小宇宙、喜马拉雅、网易云音乐' : '生成 16:9 主封面后，拖动方框裁切 1080×1080 方图'}</span>
+              <div class="button-row" style="margin-top:9px">${hasCover ? '<button class="button small" id="recrop-button">重新裁切方图</button>' : ''}</div>
+            </div>
+          </div>
         </div>
       </div>
     </section>
@@ -527,10 +574,26 @@ function renderEpisode() {
   $('#publish-button').addEventListener('click', () => beginBrowserAction('publish'));
   $('#publish-mode').addEventListener('change', (event) => { $('#publish-at-row').style.display = event.target.value === 'scheduled' ? '' : 'none'; });
   $('#audio-file-input').addEventListener('change', (event) => { if (event.target.files[0]) uploadAudio(event.target.files[0]); });
-  $('#cover-file-input').addEventListener('change', (event) => { if (event.target.files[0]) uploadCover(event.target.files[0]); });
+  $('#cover-template-select').addEventListener('change', (event) => {
+    const four = event.target.value === FOUR_GRID_TEMPLATE_ID;
+    $('#single-cover-panel').style.display = four ? 'none' : '';
+    $('#four-cover-panel').style.display = four ? '' : 'none';
+  });
+  $('#cover-file-input').addEventListener('change', (event) => {
+    const file = event.target.files[0];
+    event.target.value = '';
+    if (file) uploadSingleCover(file);
+  });
+  $('#four-cover-file-input').addEventListener('change', (event) => {
+    const files = [...(event.target.files || [])];
+    event.target.value = '';
+    if (!files.length) return;
+    if (files.length !== 4) { toast('四图模板需要恰好选择 4 张图片。', 'error'); return; }
+    openFourGridCover(files);
+  });
   $('#recrop-button')?.addEventListener('click', recropCurrentCover);
   bindDropzone($('#audio-drop'), (file) => uploadAudio(file), /\.(mp3|m4a|wav)$/i);
-  bindDropzone($('#cover-drop'), (file) => uploadCover(file), /\.(jpg|jpeg|png|webp|bmp)$/i);
+  bindDropzone($('#single-cover-panel'), (file) => uploadSingleCover(file), /\.(jpg|jpeg|png|webp|bmp)$/i);
   renderValidationPanel();
   const job = state.activeJob || episode.lastJobs?.[0] || null;
   updateJobPanel(job);
@@ -666,35 +729,104 @@ async function uploadAudio(file) {
   }
 }
 
-async function uploadCover(file) {
+function loadImageBlob(blob) {
+  const objectUrl = URL.createObjectURL(blob);
+  return new Promise((resolve, reject) => {
+    const image = new Image();
+    image.onload = () => resolve({ image, objectUrl });
+    image.onerror = () => { URL.revokeObjectURL(objectUrl); reject(new Error('无法读取这张封面图片。')); };
+    image.src = objectUrl;
+  });
+}
+
+async function sha256Blob(blob) {
+  if (!globalThis.crypto?.subtle) throw new Error('当前浏览器无法计算图片哈希，请使用最新版 Chrome 或 Edge。');
+  const digest = await globalThis.crypto.subtle.digest('SHA-256', await blob.arrayBuffer());
+  return [...new Uint8Array(digest)].map((byte) => byte.toString(16).padStart(2, '0')).join('');
+}
+
+async function generateSingleMaster(file) {
+  let loaded;
+  try {
+    loaded = await loadImageBlob(file);
+    const canvas = document.createElement('canvas');
+    canvas.width = COVER_MASTER.width;
+    canvas.height = COVER_MASTER.height;
+    const ctx = canvas.getContext('2d');
+    ctx.imageSmoothingEnabled = true;
+    ctx.imageSmoothingQuality = 'high';
+    drawSingleCover(ctx, loaded.image, canvas.width, canvas.height);
+    const blob = await new Promise((resolve) => canvas.toBlob(resolve, 'image/jpeg', 0.92));
+    if (!blob) throw new Error('浏览器无法生成 16:9 主封面。');
+    const sourceHash = await sha256Blob(file);
+    return { blob, sourceHash };
+  } finally {
+    if (loaded?.objectUrl) URL.revokeObjectURL(loaded.objectUrl);
+  }
+}
+
+async function uploadMasterAndDesign(blob, design, onProgress = null) {
+  const query = new URLSearchParams({ name: 'cover-master.jpg' });
+  const uploaded = await uploadRaw(`/api/episodes/${encodeURIComponent(state.episode.id)}/cover?${query}`, blob, {}, onProgress);
+  state.episode = uploaded.episode;
+  state.validation = null;
+  const saved = await api(`/api/episodes/${encodeURIComponent(state.episode.id)}/cover-design`, { method: 'PUT', body: design });
+  state.episode = saved.episode;
+  state.validation = null;
+  return state.episode;
+}
+
+async function uploadSingleCover(file) {
   const progress = $('#cover-upload-progress');
   if (progress) { progress.style.display = ''; $('span', progress).style.width = '2%'; }
-  toast('正在上传封面…');
+  toast('正在生成 16:9 主封面…');
   try {
-    const query = new URLSearchParams({ name: file.name });
-    const data = await uploadRaw(`/api/episodes/${encodeURIComponent(state.episode.id)}/cover?${query}`, file, {}, (ratio) => {
+    const { blob, sourceHash } = await generateSingleMaster(file);
+    const design = buildDesignMetadata(SINGLE_TEMPLATE_ID, [{
+      slotId: 'slot-1', name: file.name, sourceHash, zoom: 1, offsetX: 0, offsetY: 0,
+    }]);
+    await uploadMasterAndDesign(blob, design, (ratio) => {
       if (progress) $('span', progress).style.width = `${Math.max(2, Math.round(ratio * 100))}%`;
     });
-    state.episode = data.episode;
-    state.validation = null;
-    if (data.cover.needsCrop || data.cover.needsSquareUpload) {
-      openCropModal(file);
-      return;
-    }
-    renderEpisode();
-    toast('封面已上传，已经是正方形', 'success');
+    if (progress) progress.style.display = 'none';
+    toast('16:9 主封面已生成，请裁切方形封面', 'success');
+    openCropModal(blob);
   } catch (err) {
     toast(err.message, 'error');
     if (progress) progress.style.display = 'none';
   }
 }
 
+async function openFourGridCover(files) {
+  const progress = $('#cover-upload-progress');
+  try {
+    await openFourGridEditor({
+      files,
+      showModal,
+      closeModal,
+      setCleanup: (cleanup) => { state.modalCleanup = cleanup; },
+      onConfirm: async ({ blob, design }) => {
+        if (progress) { progress.style.display = ''; $('span', progress).style.width = '2%'; }
+        toast('正在上传 1920×1080 主封面…');
+        await uploadMasterAndDesign(blob, design, (ratio) => {
+          if (progress) $('span', progress).style.width = `${Math.max(2, Math.round(ratio * 100))}%`;
+        });
+        if (progress) progress.style.display = 'none';
+        toast('16:9 主封面已生成，请裁切方形封面', 'success');
+        openCropModal(blob);
+      },
+    });
+  } catch (err) {
+    if (progress) progress.style.display = 'none';
+    toast(err.message, 'error');
+  }
+}
 async function recropCurrentCover() {
   try {
     const response = await fetch(`/api/episodes/${encodeURIComponent(state.episode.id)}/media?kind=cover&t=${Date.now()}`, { headers: { 'x-publisher-token': token } });
-    if (!response.ok) throw new Error('无法读取当前原始封面。');
+    if (!response.ok) throw new Error('无法读取当前主封面。');
     const blob = await response.blob();
-    const file = new File([blob], state.episode.files?.cover?.name || 'cover.jpg', { type: blob.type || 'image/jpeg' });
+    const file = new File([blob], state.episode.files?.cover?.name || 'cover-master.jpg', { type: blob.type || 'image/jpeg' });
     openCropModal(file);
   } catch (err) { toast(err.message, 'error'); }
 }
@@ -703,19 +835,19 @@ function openCropModal(file) {
   const objectUrl = URL.createObjectURL(file);
   const image = new Image();
   image.onload = () => {
-    state.crop = { img: image, objectUrl, cx: 0.5, cy: 0.5, zoom: 1, dragging: false, layout: null };
-    showModal(`<div class="modal-header"><h2>选择方形封面区域</h2><button class="modal-close">×</button></div>
+    showModal(`<div class="modal-header"><h2>从 16:9 主封面裁切方形封面</h2><button class="modal-close">×</button></div>
       <div class="crop-layout">
         <div class="crop-canvas-wrap"><canvas id="crop-canvas" width="760" height="500"></canvas></div>
         <div class="crop-controls">
-          <div><strong>最终方图预览</strong><div class="hint">三个平台会使用这张 1080×1080 图片</div></div>
+          <div><strong>最终方图预览</strong><div class="hint">三个音频平台会使用这张 1080×1080 图片</div></div>
           <canvas id="crop-preview" class="crop-preview" width="300" height="300"></canvas>
           <div class="form-row"><label for="crop-zoom">裁切大小</label><input id="crop-zoom" type="range" min="0.35" max="1" step="0.01" value="1"></div>
           <div class="button-row"><button class="button small ghost" data-crop-position="left">偏左</button><button class="button small ghost" data-crop-position="center">居中</button><button class="button small ghost" data-crop-position="right">偏右</button></div>
-          <div class="hint">在左侧图片上拖动方框。原图会保留不变。</div>
+          <div class="hint">在 16:9 主封面上拖动方框。主封面不会改变。</div>
         </div>
       </div>
-      <div class="modal-actions"><button class="button" id="crop-cancel">取消</button><button class="button primary" id="crop-confirm">确认裁切并上传方图</button></div>`, { wide: true });
+      <div class="modal-actions"><button class="button" id="crop-cancel">取消</button><button class="button primary" id="crop-confirm">确认裁切并保存方图</button></div>`, { wide: true });
+    state.crop = { img: image, objectUrl, cx: 0.5, cy: 0.5, zoom: 1, dragging: false, layout: null };
     bindCropEvents();
     drawCrop();
   };
@@ -828,7 +960,7 @@ async function confirmCropUpload() {
     renderEpisode();
     toast('方形封面已确认', 'success');
   } catch (err) {
-    button.disabled = false; button.textContent = '确认裁切并上传方图';
+    button.disabled = false; button.textContent = '确认裁切并保存方图';
     toast(err.message, 'error');
   }
 }

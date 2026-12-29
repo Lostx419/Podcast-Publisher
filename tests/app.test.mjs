@@ -62,6 +62,24 @@ test('local web API creates, validates, and exports an episode', async () => {
     assert.equal(response.status, 200, await response.clone().text());
     assert.equal((await response.json()).cover.needsCrop, true);
 
+    const coverDesign = {
+      templateId: 'four-grid',
+      canvas: { width: 1920, height: 1080 },
+      slots: Array.from({ length: 4 }, (_, index) => ({
+        name: `${index + 1}.jpg`, sourceHash: String(index + 1).repeat(64), zoom: 1 + index * 0.1, offsetX: 0.05, offsetY: -0.02,
+      })),
+    };
+    response = await fetch(base + '/api/episodes/1/cover-design', {
+      method: 'PUT',
+      headers: { ...headers, 'content-type': 'application/json' },
+      body: JSON.stringify(coverDesign),
+    });
+    assert.equal(response.status, 200, await response.clone().text());
+    const designResult = await response.json();
+    assert.equal(designResult.coverDesign.templateId, 'four-grid');
+    assert.equal(designResult.coverDesign.slots.length, 4);
+    assert.equal(designResult.episode.media.cover_design.templateId, 'four-grid');
+
     response = await fetch(base + '/api/episodes/1/cover-square?cx=0.5&cy=0.5&side=1&imageWidth=1920&imageHeight=1080', { method: 'POST', headers, body: pngBuffer(1080, 1080) });
     assert.equal(response.status, 200, await response.clone().text());
 

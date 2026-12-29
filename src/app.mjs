@@ -9,7 +9,7 @@ import { fileURLToPath } from 'node:url';
 import { ensureDataDirs, resolveInside, safeFileName } from './paths.mjs';
 import {
   loadShow, saveShow, listEpisodes, createEpisode, readEpisode, saveEpisode,
-  setEpisodeAudio, setEpisodeCover, setEpisodeSquareCover, readMediaInfo,
+  setEpisodeAudio, setEpisodeCover, setEpisodeSquareCover, readMediaInfo, writeMediaInfo,
   updatePlatformState, readState,
 } from './store.mjs';
 import { validateEpisode } from './validation.mjs';
@@ -122,6 +122,43 @@ function publicEpisode(dataDir, id) {
   };
 }
 
+function sanitizeCoverDesign(body) {
+  const templateId = String(body?.templateId || '');
+  const expectedSlots = templateId === 'four-grid' ? 4 : templateId === 'single' ? 1 : 0;
+  const invalid = (message) => {
+    const error = new Error(message);
+    error.statusCode = 400;
+    return error;
+  };
+  if (!expectedSlots) throw invalid('封面模板 ID 无效。');
+  if (!Array.isArray(body.slots) || body.slots.length !== expectedSlots) throw invalid('封面模板的槽位数量不正确。');
+  if (Number(body.canvas?.width) !== 1920 || Number(body.canvas?.height) !== 1080) throw invalid('主封面画布必须是 1920×1080。');
+  const slots = body.slots.map((slot, index) => {
+    const sourceHash = String(slot?.sourceHash || '').toLowerCase();
+    if (!/^[a-f0-9]{64}$/.test(sourceHash)) throw invalid(`槽位 ${index + 1} 的图片哈希无效。`);
+    const zoom = Number(slot?.zoom);
+    const offsetX = Number(slot?.offsetX);
+    const offsetY = Number(slot?.offsetY);
+    if (!Number.isFinite(zoom) || zoom < 1 || zoom > 3) throw invalid(`槽位 ${index + 1} 的缩放参数无效。`);
+    if (!Number.isFinite(offsetX) || offsetX < -5 || offsetX > 5 || !Number.isFinite(offsetY) || offsetY < -5 || offsetY > 5) throw invalid(`槽位 ${index + 1} 的位置参数无效。`);
+    return {
+      slotId: `slot-${index + 1}`,
+      name: String(slot?.name || '').replace(/[\u0000-\u001f]/g, ' ').trim().slice(0, 255),
+      sourceHash,
+      zoom: Number(zoom.toFixed(4)),
+      offsetX: Number(offsetX.toFixed(5)),
+      offsetY: Number(offsetY.toFixed(5)),
+    };
+  });
+  return {
+    version: 1,
+    templateId,
+    canvas: { width: 1920, height: 1080 },
+    slots,
+    updatedAt: new Date().toISOString(),
+  };
+}
+
 function parseCropQuery(url) {
   const number = (name) => Number(url.searchParams.get(name));
   return {
@@ -164,7 +201,7 @@ export function createPublisherApp(options = {}) {
         return res.end(html);
       }
 
-      if ((req.method === 'GET' || req.method === 'HEAD') && ['/app.js', '/styles.css'].includes(pathname)) {
+      if ((req.method === 'GET' || req.method === 'HEAD') && ['/app.js', '/styles.css', '/cover-templates.js', '/cover-editor.js'].includes(pathname)) {
         const file = path.join(PUBLIC_DIR, pathname.slice(1));
         if (!fs.existsSync(file)) return textResponse(res, 404, 'Not found');
         const data = fs.readFileSync(file);
@@ -359,7 +396,7 @@ export function createPublisherApp(options = {}) {
           const ext = path.extname(original).toLowerCase();
           const allowed = show.validation?.allowed_cover_extensions || ['.jpg', '.jpeg', '.png', '.webp', '.bmp'];
           if (!allowed.includes(ext)) return json(res, 400, { error: `不支持的封面格式 ${ext || '(无扩展名)'}` });
-          const fileName = `cover${ext}`;
+          const fileName = `cover-master${ext}`;
           const destination = resolveInside(episode.dir, fileName);
           const size = await saveRawUpload(req, destination, Math.max(30 * 1024 * 1024, Number(show.platforms?.netease?.limits?.cover_max_bytes) || 0));
           const dims = readImageDimensions(destination);
@@ -378,13 +415,25 @@ export function createPublisherApp(options = {}) {
           return json(res, 200, { episode: publicEpisode(dataDir, id), cover: { width: dims.width, height: dims.height, square: dims.width === dims.height, needsCrop: dims.width !== dims.height, sha256: hash } });
         }
 
+        if (req.method === 'PUT' && action === 'cover-design') {
+          const design = sanitizeCoverDesign(await readJsonBody(req, 64 * 1024));
+          const coverPath = resolveEpisodeFile(episode, episode.meta.cover);
+          if (!coverPath || !fs.existsSync(coverPath)) return json(res, 400, { error: '请先生成主封面，再保存模板信息。' });
+          const dims = readImageDimensions(coverPath);
+          if (dims?.width !== 1920 || dims?.height !== 1080) return json(res, 400, { error: '主封面必须是 1920×1080。' });
+          design.masterSha256 = sha256File(coverPath);
+          writeMediaInfo(dataDir, id, { cover_design: design });
+          logEvent(dataDir, { level: 'info', scope: 'episode', message: 'Cover design saved', episodeId: id, templateId: design.templateId });
+          return json(res, 200, { episode: publicEpisode(dataDir, id), coverDesign: design });
+        }
+
         if (req.method === 'POST' && action === 'cover-square') {
           const crop = parseCropQuery(url);
           if (!['cx', 'cy', 'side', 'imageWidth', 'imageHeight'].every((key) => Number.isFinite(crop[key])) || crop.cx < 0 || crop.cx > 1 || crop.cy < 0 || crop.cy > 1 || crop.side <= 0 || crop.side > 1.001) {
             return json(res, 400, { error: '裁切参数无效。' });
           }
           const sourcePath = resolveEpisodeFile(episode, episode.meta.cover);
-          if (!sourcePath || !fs.existsSync(sourcePath)) return json(res, 400, { error: '请先上传原始封面。' });
+          if (!sourcePath || !fs.existsSync(sourcePath)) return json(res, 400, { error: '请先生成主封面。' });
           const fileName = 'cover-square.jpg';
           const destination = resolveInside(episode.dir, fileName);
           const size = await saveRawUpload(req, destination, 20 * 1024 * 1024);

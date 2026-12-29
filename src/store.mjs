@@ -305,7 +305,7 @@ export function setEpisodeCover(dataDir, id, filename, mediaPatch = {}) {
   if (old && old !== filename) removeManagedFile(current.dir, old);
   removeManagedFile(current.dir, 'cover-square.jpg');
   try { fs.rmSync(path.join(current.dir, 'cover-crop.json'), { force: true }); } catch {}
-  writeMediaInfo(dataDir, id, { cover: mediaPatch, cover_crop: null });
+  writeMediaInfo(dataDir, id, { cover: mediaPatch, cover_crop: null, cover_design: null });
   return readEpisode(dataDir, id);
 }
 

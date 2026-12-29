@@ -133,8 +133,8 @@ export function validateEpisode(dataDir, id, options = {}) {
     let coverHash = null;
     let coverDims = null;
     const coverPath = isNonEmptyString(meta.cover) ? resolveFrom(episode.dir, meta.cover) : null;
-    if (!coverPath) add('error', 'COVER_PATH_MISSING', '请选择原始封面图。', 'cover');
-    else if (!fs.existsSync(coverPath)) add('error', 'COVER_NOT_FOUND', `找不到封面图：${path.basename(coverPath)}`, 'cover');
+    if (!coverPath) add('error', 'COVER_PATH_MISSING', '请先生成 16:9 主封面。', 'cover');
+    else if (!fs.existsSync(coverPath)) add('error', 'COVER_NOT_FOUND', `找不到主封面图：${path.basename(coverPath)}`, 'cover');
     else {
       const stat = fs.statSync(coverPath);
       const ext = path.extname(coverPath).toLowerCase();
@@ -150,10 +150,10 @@ export function validateEpisode(dataDir, id, options = {}) {
         if (Number.isFinite(minPx) && coverDims && Math.min(coverDims.width, coverDims.height) < minPx) add('error', 'COVER_TOO_SMALL', `${platform} 封面至少需要 ${minPx}px，当前 ${coverDims.width}×${coverDims.height}。`, `${platform}.cover`);
       }
       coverInfo = { width: coverDims?.width, height: coverDims?.height, format: coverDims?.format, sizeBytes: stat.size, sha256: coverHash };
-      add('info', 'COVER', `原始封面：${coverDims?.width || '?'}×${coverDims?.height || '?'}，${humanBytes(stat.size)}。`);
+      add('info', 'COVER', `主封面：${coverDims?.width || '?'}×${coverDims?.height || '?'}，${humanBytes(stat.size)}。`);
       const isSquare = coverDims?.width === coverDims?.height;
       const squareName = meta.cover_square;
-      if (!isSquare && !isNonEmptyString(squareName)) add('error', 'COVER_SQUARE_MISSING', '横图封面尚未确认正方形裁切。', 'cover_square');
+      if (!isSquare && !isNonEmptyString(squareName)) add('error', 'COVER_SQUARE_MISSING', '16:9 主封面尚未确认 1080×1080 方形裁切。', 'cover_square');
       if (isNonEmptyString(squareName)) {
         const squarePath = resolveFrom(episode.dir, squareName);
         if (!fs.existsSync(squarePath)) add('error', 'COVER_SQUARE_NOT_FOUND', '找不到已生成的方形封面。', 'cover_square');
@@ -167,16 +167,16 @@ export function validateEpisode(dataDir, id, options = {}) {
             if (Number.isFinite(minPx) && dims && dims.width < minPx) add('error', 'COVER_SQUARE_TOO_SMALL', `平台 ${platform} 要求方形封面至少 ${minPx}px。`, `${platform}.cover_square`);
             if (Number.isFinite(maxBytes) && sqStat.size > maxBytes) add('error', 'COVER_SQUARE_TOO_LARGE', `平台 ${platform} 方形封面超过 ${humanBytes(maxBytes)}。`, `${platform}.cover_square`);
           }
-          if (isSquare && !meta.cover_square) add('info', 'COVER_SQUARE', '原始封面已经是正方形。');
+          if (isSquare && !meta.cover_square) add('info', 'COVER_SQUARE', '主封面已经是正方形。');
           else add('info', 'COVER_SQUARE', `方形封面：${dims?.width || '?'}×${dims?.height || '?'}。`);
         }
       }
       const crop = readCoverCrop(dataDir, id);
       if (!isSquare) {
-        if (!crop) add('error', 'COVER_CROP_UNCONFIRMED', '需要先在网页中确认方形封面裁切。', 'cover_square');
-        else if (crop.sourceSha256 !== coverHash) add('error', 'COVER_CROP_STALE', '原始封面已更新，需要重新确认裁切。', 'cover_square');
+        if (!crop) add('error', 'COVER_CROP_UNCONFIRMED', '需要先在网页中确认 1080×1080 方形封面裁切。', 'cover_square');
+        else if (crop.sourceSha256 !== coverHash) add('error', 'COVER_CROP_STALE', '16:9 主封面已更新，需要重新确认方形裁切。', 'cover_square');
       } else if (crop && crop.sourceSha256 && crop.sourceSha256 !== coverHash) {
-        add('error', 'COVER_CROP_STALE', '原始封面已更新，需要重新生成方形封面。', 'cover_square');
+        add('error', 'COVER_CROP_STALE', '16:9 主封面已更新，需要重新生成方形封面。', 'cover_square');
       }
     }
     coverInfo = coverInfo ? { ...coverInfo, crop: coverInfo.width === coverInfo.height ? { autoSquare: true } : readCoverCrop(dataDir, id) } : null;
