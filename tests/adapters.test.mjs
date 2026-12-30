@@ -6,7 +6,7 @@ import path from 'node:path';
 import { PLATFORM_META } from '../src/adapters/index.mjs';
 import { assertNotLogin, setFileInput } from '../src/adapters/video-common.mjs';
 import { JobManager } from '../src/jobs.mjs';
-import { chooseBilibiliCollectionCandidate, chooseExactTopicCandidate } from '../src/adapters/bilibili.mjs';
+import { chooseBilibiliCollectionCandidate, chooseExactTopicCandidate, resolveBilibiliCategory } from '../src/adapters/bilibili.mjs';
 import { updatePlatformState } from '../src/store.mjs';
 import { assertSupportedPublishOptions, resolvePublishPlan } from '../src/publish-mode.mjs';
 
@@ -65,6 +65,13 @@ test('bilibili collection selection requires a unique exact match', () => {
     { index: 1, text: '同名合集', role: 'option', tag: 'div', dataId: '2' },
   ], { name: '同名合集' });
   assert.equal(ambiguous.status, 'ambiguous');
+});
+
+test('bilibili category defaults to the game category with optional overrides', () => {
+  assert.equal(resolveBilibiliCategory({}, {}), '游戏');
+  assert.equal(resolveBilibiliCategory({}, { defaults: { bilibili_category: '知识' } }), '知识');
+  assert.equal(resolveBilibiliCategory({ bilibili_category: ' 游戏 ' }, { defaults: { bilibili_category: '知识' } }), '游戏');
+  assert.equal(resolveBilibiliCategory({ bilibili_category: '  ' }, {}), '游戏');
 });
 
 test('bilibili topic selection only accepts an exact existing topic', () => {

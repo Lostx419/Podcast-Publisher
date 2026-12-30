@@ -342,6 +342,86 @@ export async function setCreationDeclaration(page, aiGenerated) {
   if (value !== wanted) throw new AdapterError('OPTION_NOT_APPLIED', `Bilibili 创作声明未设置为“${wanted}”。`, { actual: value });
 }
 
+const BILIBILI_DEFAULT_CATEGORY = '游戏';
+
+export function resolveBilibiliCategory(meta = {}, show = {}) {
+  const raw = meta?.bilibili_category ?? show?.defaults?.bilibili_category ?? BILIBILI_DEFAULT_CATEGORY;
+  return normalizedText(raw) || BILIBILI_DEFAULT_CATEGORY;
+}
+
+const CATEGORY_ITEM_EXPRESSION = `[...document.querySelectorAll('.form-item')].find((el) => String(el.querySelector('.section-title-content-main')?.innerText || '').replace(/\\s+/g, ' ').trim() === '分区')`;
+
+export async function readBilibiliCategory(page) {
+  const result = await page.evaluate(`(() => {
+    const normalize = (value) => String(value || '').replace(/\\s+/g, ' ').trim();
+    const item = ${CATEGORY_ITEM_EXPRESSION};
+    if (!item) return { found: false, value: '' };
+    const value = normalize(item.querySelector('.select-item-cont')?.innerText || item.querySelector('.select-controller')?.innerText || '');
+    return { found: true, value };
+  })()`).catch(() => ({ found: false, value: '' }));
+  return { found: Boolean(result?.found), value: normalizedText(result?.value) };
+}
+
+export async function selectBilibiliCategory(page, ctx) {
+  const wanted = resolveBilibiliCategory(ctx?.episode?.meta, ctx?.show);
+  const current = await readBilibiliCategory(page);
+  if (!current.found) throw new AdapterError('SELECTOR_NOT_FOUND', '找不到 Bilibili 分区选择器。');
+  if (current.value === wanted) return { status: 'already_set', category: wanted };
+
+  const opened = await page.evaluate(`(() => {
+    const item = ${CATEGORY_ITEM_EXPRESSION};
+    const trigger = item?.querySelector('.select-controller');
+    if (!trigger) return false;
+    document.querySelectorAll('[data-pp-bili-category]').forEach((el) => el.removeAttribute('data-pp-bili-category'));
+    trigger.setAttribute('data-pp-bili-category', '1');
+    const rect = trigger.getBoundingClientRect();
+    if (!rect.width || !rect.height) trigger.click();
+    return true;
+  })()`).catch(() => false);
+  if (!opened) throw new AdapterError('SELECTOR_NOT_FOUND', '找不到 Bilibili 分区下拉按钮。');
+  await page.realClick('[data-pp-bili-category="1"]').catch(async () => {
+    await page.evaluate(`(() => { const el = document.querySelector('[data-pp-bili-category="1"]'); if (el) el.click(); })()`).catch(() => {});
+  });
+
+  const optionReady = await page.waitFor(`(() => {
+    const normalize = (value) => String(value || '').replace(/\\s+/g, ' ').trim();
+    const visible = (el) => Boolean(el && (el.getClientRects().length > 0 || el.offsetParent !== null));
+    return Boolean([...document.querySelectorAll('.drop-list-v2-item')].filter(visible).find((el) => normalize(el.innerText || el.textContent) === ${JSON.stringify(wanted)}));
+  })()`, { timeoutMs: 5000, label: `Bilibili 分区选项“${wanted}”` }).then(() => true).catch(() => false);
+  if (!optionReady) {
+    const available = await page.evaluate(`(() => {
+      const normalize = (value) => String(value || '').replace(/\\s+/g, ' ').trim();
+      const visible = (el) => Boolean(el && (el.getClientRects().length > 0 || el.offsetParent !== null));
+      return [...document.querySelectorAll('.drop-list-v2-item')].filter(visible).map((el) => normalize(el.innerText || el.textContent)).filter(Boolean);
+    })()`).catch(() => []);
+    throw new AdapterError('OPTION_NOT_FOUND', `找不到 Bilibili 分区选项“${wanted}”。`, { available });
+  }
+
+  const marked = await page.evaluate(`(() => {
+    const normalize = (value) => String(value || '').replace(/\\s+/g, ' ').trim();
+    const visible = (el) => Boolean(el && (el.getClientRects().length > 0 || el.offsetParent !== null));
+    document.querySelectorAll('[data-pp-bili-category-option]').forEach((el) => el.removeAttribute('data-pp-bili-category-option'));
+    const option = [...document.querySelectorAll('.drop-list-v2-item')].filter(visible).find((el) => normalize(el.innerText || el.textContent) === ${JSON.stringify(wanted)});
+    if (!option) return false;
+    option.setAttribute('data-pp-bili-category-option', '1');
+    return true;
+  })()`).catch(() => false);
+  if (!marked) throw new AdapterError('OPTION_NOT_FOUND', `找不到 Bilibili 分区选项“${wanted}”。`);
+  await page.realClick('[data-pp-bili-category-option="1"]').catch(async () => {
+    await page.evaluate(`(() => { const el = document.querySelector('[data-pp-bili-category-option="1"]'); if (el) el.click(); })()`).catch(() => {});
+  });
+
+  const applied = await page.waitFor(`(() => {
+    const normalize = (value) => String(value || '').replace(/\\s+/g, ' ').trim();
+    const item = ${CATEGORY_ITEM_EXPRESSION};
+    if (!item) return false;
+    return normalize(item.querySelector('.select-item-cont')?.innerText || item.querySelector('.select-controller')?.innerText || '') === ${JSON.stringify(wanted)};
+  })()`, { timeoutMs: 5000, label: `Bilibili 分区“${wanted}”生效` }).then(() => true).catch(() => false);
+  await sleep(350);
+  if (!applied) throw new AdapterError('OPTION_NOT_APPLIED', `Bilibili 分区未设置为“${wanted}”。`, await readBilibiliCategory(page));
+  return { status: 'selected', category: wanted };
+}
+
 export async function setBilibiliCover(page, coverPath) {
   const editorVisible = async () => page.evaluate(`Boolean([...document.querySelectorAll('.cover-editor')].find((el) => el.getClientRects().length > 0 || el.offsetParent !== null))`);
   if (!(await editorVisible())) {
@@ -521,6 +601,11 @@ export async function submitPreparedBilibili(page, ctx, plan) {
     return /上传完成/.test(text) || Boolean(document.querySelector('.file-item-content-progress-inner.success'));
   })()`, { timeoutMs: 30 * 60 * 1000, intervalMs: 2000, label: 'Bilibili 视频上传完成' }).then(() => true).catch(() => false);
   if (!uploadReady) throw new AdapterError('UPLOAD_TIMEOUT', '等待 Bilibili 视频上传完成超时。');
+  const wantedCategory = resolveBilibiliCategory(ctx?.episode?.meta, ctx?.show);
+  const categoryNow = await readBilibiliCategory(page);
+  if (categoryNow.found && categoryNow.value !== wantedCategory) {
+    throw new AdapterError('CATEGORY_NOT_APPLIED', `提交前核对发现 Bilibili 分区为“${categoryNow.value || '未选择'}”，预期为“${wantedCategory}”。`, { actual: categoryNow.value, expected: wantedCategory });
+  }
   if (plan.scheduled) {
     const actual = await page.evaluate(`(() => ({
       active: Boolean(document.querySelector('.time-container .switch-container.switch-container-active')),
@@ -628,6 +713,9 @@ export const bilibili = {
     }
     warnings.push(...collection.warnings);
 
+    const category = await selectBilibiliCategory(page, ctx);
+    ctx.log('info', `Bilibili：已选择分区“${category.category}”`);
+
     const topics = await selectBilibiliTopics(page, ctx.episode.meta.tags);
     warnings.push(...topics.warnings);
     if (topics.selected) ctx.log('info', `Bilibili：已处理 ${topics.selected}/${topics.total} 个标签（话题 ${topics.topicCount || 0}，普通标签 ${topics.tagCount || 0}）`);
@@ -640,7 +728,7 @@ export const bilibili = {
     await setBilibiliSchedule(page, plan);
 
     const optionSummary = plan.scheduled ? `定时 ${plan.parts.date} ${plan.parts.time}` : '立即发布';
-    ctx.log('info', `Bilibili：视频、标题、简介、封面、合集、标签、创作声明与${optionSummary}已准备，尚未点击投稿`);
+    ctx.log('info', `Bilibili：视频、标题、简介、封面、合集、分区、标签、创作声明与${optionSummary}已准备，尚未点击投稿`);
     return {
       status: 'prepared',
       pageId: page.id,
@@ -658,3 +746,4 @@ export const bilibili = {
     return submitPreparedBilibili(page, ctx, plan);
   },
 };
+
