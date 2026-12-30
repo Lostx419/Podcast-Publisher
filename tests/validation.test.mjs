@@ -74,7 +74,7 @@ test('timeline after audio end is rejected', () => {
   } finally { fs.rmSync(dir, { recursive: true, force: true }); }
 });
 
-test('video platforms require a fresh 720p video and do not require a square crop', () => {
+test('video platforms require a fresh 720p or 1080p video and do not require a square crop', () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'pp-validation-video-'));
   try {
     ensureDataDirs(dir);
@@ -97,28 +97,40 @@ test('video platforms require a fresh 720p video and do not require a square cro
     fs.writeFileSync(videoPath, Buffer.from('fake-mp4-for-validation'));
     const audioStat = fs.statSync(audioPath);
     const coverStat = fs.statSync(coverPath);
-    fs.writeFileSync(path.join(episode.dir, 'video.json'), JSON.stringify({
+    const writeVideoMetadata = (width, height) => fs.writeFileSync(path.join(episode.dir, 'video.json'), JSON.stringify({
       version: 1,
       generatedAt: new Date().toISOString(),
       file: 'video.mp4',
       sourceAudio: { sizeBytes: audioStat.size, mtimeMs: Math.trunc(audioStat.mtimeMs) },
       sourceCover: { sizeBytes: coverStat.size, mtimeMs: Math.trunc(coverStat.mtimeMs) },
-      actual: { width: 1280, height: 720, durationSec: 2, totalBitrateBps: 210000 },
+      actual: { width, height, durationSec: 2, totalBitrateBps: 210000 },
     }, null, 2));
 
+    writeVideoMetadata(1280, 720);
     const result = validateEpisode(dir, '103');
     assert.equal(result.ok, true, JSON.stringify(result.issues, null, 2));
     assert.equal(result.media.video.width, 1280);
     assert.equal(result.media.video.height, 720);
     assert.ok(!result.issues.some((issue) => issue.code === 'COVER_SQUARE_MISSING'));
 
+    writeVideoMetadata(1920, 1080);
+    const fullHd = validateEpisode(dir, '103');
+    assert.equal(fullHd.ok, true, JSON.stringify(fullHd.issues, null, 2));
+    assert.equal(fullHd.media.video.width, 1920);
+    assert.equal(fullHd.media.video.height, 1080);
+
+    writeVideoMetadata(640, 360);
+    const unsupported = validateEpisode(dir, '103');
+    assert.equal(unsupported.ok, false);
+    assert.ok(unsupported.issues.some((issue) => issue.code === 'VIDEO_DIMENSIONS' && issue.field === 'video'));
+
+    writeVideoMetadata(1280, 720);
     fs.appendFileSync(coverPath, Buffer.from('changed'));
     const stale = validateEpisode(dir, '103');
     assert.equal(stale.ok, false);
     assert.ok(stale.issues.some((issue) => issue.code === 'VIDEO_STALE' && issue.field === 'video'));
   } finally { fs.rmSync(dir, { recursive: true, force: true }); }
 });
-
 test('validation can target only the selected platform subset', () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'pp-validation-subset-'));
   try {

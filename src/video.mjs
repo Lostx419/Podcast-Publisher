@@ -3,26 +3,64 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import { spawn, spawnSync } from 'node:child_process';
 
-export const VIDEO_PROFILE = Object.freeze({
-  width: 1280,
-  height: 720,
+const VIDEO_COMMON = Object.freeze({
   fps: 30,
   videoCodec: 'h264',
   encoder: 'libx264',
   preset: 'veryfast',
   tune: 'stillimage',
   crf: 30,
-  maxrateBps: 500000,
-  bufsizeBps: 1000000,
   pixelFormat: 'yuv420p',
   profile: 'high',
-  level: '3.1',
   keyframeInterval: 300,
   audioCodec: 'aac',
   audioBitrateBps: 128000,
   container: 'mp4',
   faststart: true,
 });
+
+export const VIDEO_PROFILES = Object.freeze({
+  '720p': Object.freeze({
+    ...VIDEO_COMMON,
+    resolution: '720p',
+    width: 1280,
+    height: 720,
+    level: '3.1',
+    maxrateBps: 500000,
+    bufsizeBps: 1000000,
+  }),
+  '1080p': Object.freeze({
+    ...VIDEO_COMMON,
+    resolution: '1080p',
+    width: 1920,
+    height: 1080,
+    level: '4.0',
+    maxrateBps: 1000000,
+    bufsizeBps: 2000000,
+  }),
+});
+
+export const DEFAULT_VIDEO_RESOLUTION = '720p';
+export const VIDEO_PROFILE = VIDEO_PROFILES[DEFAULT_VIDEO_RESOLUTION];
+
+export function normalizeVideoResolution(value) {
+  if (value == null || value === '') return DEFAULT_VIDEO_RESOLUTION;
+  const text = String(value).trim().toLowerCase();
+  if (text === '720' || text === '720p') return '720p';
+  if (text === '1080' || text === '1080p') return '1080p';
+  return null;
+}
+
+export function videoProfileFor(resolution) {
+  const key = normalizeVideoResolution(resolution) || DEFAULT_VIDEO_RESOLUTION;
+  return VIDEO_PROFILES[key];
+}
+
+export function isSupportedVideoSize(width, height) {
+  const w = Number(width);
+  const h = Number(height);
+  return Object.values(VIDEO_PROFILES).some((item) => item.width === w && item.height === h);
+}
 
 function detectTool(command) {
   const run = spawnSync(command, ['-version'], { encoding: 'utf8', windowsHide: true, timeout: 5000 });
@@ -123,8 +161,8 @@ export async function buildVideoSourceRecord(filePath) {
   return { ...after, sha256 };
 }
 
-export function buildFfmpegArgs({ coverPath, audioPath, outputPath }) {
-  const p = VIDEO_PROFILE;
+export function buildFfmpegArgs({ coverPath, audioPath, outputPath, resolution = DEFAULT_VIDEO_RESOLUTION }) {
+  const p = videoProfileFor(resolution);
   return [
     '-hide_banner', '-loglevel', 'error', '-nostats', '-nostdin', '-progress', 'pipe:1',
     '-loop', '1', '-framerate', String(p.fps), '-i', coverPath,
@@ -155,7 +193,7 @@ function appendTail(current, chunk, maxLength = 24000) {
   return next.length > maxLength ? next.slice(-maxLength) : next;
 }
 
-export async function renderVideo({ audioPath, coverPath, outputPath, tempPath, durationSec = null, onProgress = null, tools: providedTools = null }) {
+export async function renderVideo({ audioPath, coverPath, outputPath, tempPath, durationSec = null, onProgress = null, tools: providedTools = null, resolution = DEFAULT_VIDEO_RESOLUTION }) {
   const tools = providedTools || detectMediaTools();
   if (!tools.ffmpeg.available) {
     const error = new Error('未检测到 FFmpeg。请先安装 FFmpeg，再重新检测或重启程序。');
@@ -167,7 +205,7 @@ export async function renderVideo({ audioPath, coverPath, outputPath, tempPath, 
   await fs.promises.mkdir(path.dirname(tempPath), { recursive: true });
   await fs.promises.rm(tempPath, { force: true });
 
-  const args = buildFfmpegArgs({ coverPath, audioPath, outputPath: tempPath });
+  const args = buildFfmpegArgs({ coverPath, audioPath, outputPath: tempPath, resolution });
   const child = spawn(tools.ffmpeg.command, args, { windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });
   let stdoutBuffer = '';
   let stderrTail = '';

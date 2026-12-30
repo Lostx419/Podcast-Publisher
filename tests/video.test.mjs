@@ -4,13 +4,18 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import {
+  DEFAULT_VIDEO_RESOLUTION,
+  VIDEO_PROFILES,
   VIDEO_PROFILE,
   buildFfmpegArgs,
   buildVideoSourceRecord,
   detectMediaTools,
   getVideoState,
+  isSupportedVideoSize,
+  normalizeVideoResolution,
   probeVideo,
   renderVideo,
+  videoProfileFor,
 } from '../src/video.mjs';
 
 function wavBuffer(seconds = 1, sampleRate = 44100) {
@@ -58,7 +63,7 @@ function bmpBuffer(width, height) {
   return buffer;
 }
 
-test('FFmpeg arguments match the fixed 720p video profile', () => {
+test('FFmpeg arguments match the default 720p video profile', () => {
   const args = buildFfmpegArgs({ coverPath: 'cover.jpg', audioPath: 'audio.wav', outputPath: 'video.mp4' });
   assert.equal(VIDEO_PROFILE.width, 1280);
   assert.equal(VIDEO_PROFILE.height, 720);
@@ -74,6 +79,28 @@ test('FFmpeg arguments match the fixed 720p video profile', () => {
   assert.equal(args[args.indexOf('-movflags') + 1], '+faststart');
   assert.match(args[args.indexOf('-vf') + 1], /scale=1280:720/);
   assert.equal(args.at(-1), 'video.mp4');
+});
+
+test('1080p profile renders 1920x1080 and resolution names are normalized', () => {
+  assert.equal(DEFAULT_VIDEO_RESOLUTION, '720p');
+  assert.equal(VIDEO_PROFILE, VIDEO_PROFILES['720p']);
+  assert.equal(normalizeVideoResolution(undefined), '720p');
+  assert.equal(normalizeVideoResolution('720'), '720p');
+  assert.equal(normalizeVideoResolution('1080'), '1080p');
+  assert.equal(normalizeVideoResolution('1080p'), '1080p');
+  assert.equal(normalizeVideoResolution('4k'), null);
+  assert.equal(isSupportedVideoSize(1280, 720), true);
+  assert.equal(isSupportedVideoSize(1920, 1080), true);
+  assert.equal(isSupportedVideoSize(3840, 2160), false);
+
+  const args = buildFfmpegArgs({ coverPath: 'cover.jpg', audioPath: 'audio.wav', outputPath: 'video.mp4', resolution: '1080p' });
+  assert.match(args[args.indexOf('-vf') + 1], /scale=1920:1080/);
+  assert.equal(args[args.indexOf('-level') + 1], '4.0');
+  assert.equal(args[args.indexOf('-maxrate') + 1], '1000k');
+  assert.equal(args[args.indexOf('-c:a') + 1], 'aac');
+  assert.equal(args[args.indexOf('-b:a') + 1], '128k');
+  assert.equal(videoProfileFor('1080p').width, 1920);
+  assert.equal(videoProfileFor('invalid').width, 1280);
 });
 
 test('video freshness compares source fingerprints without rehashing full media', async () => {
@@ -139,6 +166,38 @@ test('real FFmpeg render creates a 1280x720 H.264/AAC MP4', { skip: !mediaTools.
       assert.equal(info.videoCodec, 'h264');
       assert.equal(info.audioCodec, 'aac');
       assert.equal(info.probeSource, 'ffprobe');
+    }
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+test('real FFmpeg render creates a 1920x1080 H.264/AAC MP4', { skip: !mediaTools.ffmpeg.available }, async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'pp-video-render-1080-'));
+  try {
+    const audioPath = path.join(dir, 'audio.wav');
+    const coverPath = path.join(dir, 'cover.bmp');
+    const outputPath = path.join(dir, 'video.mp4');
+    const tempPath = path.join(dir, 'video.rendering.mp4');
+    fs.writeFileSync(audioPath, wavBuffer(1));
+    fs.writeFileSync(coverPath, bmpBuffer(64, 36));
+    const result = await renderVideo({
+      audioPath,
+      coverPath,
+      outputPath,
+      tempPath,
+      durationSec: 1,
+      resolution: '1080p',
+    });
+    assert.equal(result.outputPath, outputPath);
+    assert.ok(result.sizeBytes > 0);
+    const info = probeVideo(outputPath, { durationSec: 1 });
+    assert.equal(info.width, 1920);
+    assert.equal(info.height, 1080);
+    assert.equal(info.pixelFormat, 'yuv420p');
+    assert.ok(info.durationSec >= 0.8 && info.durationSec <= 1.3, `duration=${info.durationSec}`);
+    if (mediaTools.ffprobe.available) {
+      assert.equal(info.videoCodec, 'h264');
+      assert.equal(info.audioCodec, 'aac');
     }
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });

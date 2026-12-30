@@ -1,6 +1,6 @@
 ---
 name: podcast-publisher
-description: Prepare, validate, generate a 720p video version, and safely publish one podcast episode to Xiaoyuzhou, Ximalaya, NetEase Cloud Music, Bilibili, or YouTube using the Podcast Publisher local workbench. YouTube publishing uses OAuth and the official Data API; Bilibili uses conservative browser form preparation. Use when the user asks to create or validate an episode, launch the local web app, prepare platform forms, publish after explicit confirmation, or export a sanitized support bundle. Do not use for unrelated audio editing.
+description: Prepare, validate, generate a 720p (default) or 1080p video version, and safely publish one podcast episode to Xiaoyuzhou, Ximalaya, NetEase Cloud Music, Bilibili, or YouTube using the Podcast Publisher local workbench. YouTube publishing uses OAuth and the official Data API; Bilibili uses conservative browser form preparation. Use when the user asks to create or validate an episode, launch the local web app, prepare platform forms, publish after explicit confirmation, or export a sanitized support bundle. Do not use for unrelated audio editing.
 ---
 
 # Podcast Publisher
@@ -25,7 +25,7 @@ If the user specifies another data directory, pass `--data-dir <dir>` to every c
 1. **Check the environment**
    - Run `node <root>/bin/podcast-publisher.mjs doctor --data-dir <dir>`.
    - Missing Chrome/Edge blocks browser steps. Missing `ffprobe` is acceptable because the built-in media parser handles MP3, M4A, and WAV.
-   - Missing `ffmpeg` blocks the 720p video-generation step; audio-only work can continue, but Bilibili and YouTube require `video.mp4`.
+   - Missing `ffmpeg` blocks the video-generation step (720p default, 1080p optional); audio-only work can continue, but Bilibili and YouTube require `video.mp4`.
 
 2. **Create or inspect an episode**
    - Create a new numeric or text episode id with:
@@ -43,7 +43,7 @@ If the user specifies another data directory, pass `--data-dir <dir>` to every c
 
 4. **Generate the video version for video platforms**
    - Video generation uses the confirmed 1920×1080 `cover-master.jpg` plus the uploaded audio, and writes `video.mp4` and `video.json` in the episode directory.
-   - The output profile is fixed: 1280×720, 30fps, H.264, AAC 128 kbps, MP4 faststart. Do not invent different parameters unless the user explicitly changes the project requirements.
+   - Output profile: 720p (1280×720) is the default; 1080p (1920×1080) is optional in the web UI. Both use 30fps, H.264, AAC 128 kbps, MP4 faststart, and low-bitrate limits. Do not invent other resolutions or parameters unless the user explicitly changes the project requirements.
    - Ask the user to use the local web app's “视频版” card when progress or visual verification matters. Re-generate after audio or master-cover changes; stale video blocks Bilibili/YouTube tasks.
 
 5. **Default to prepare-only**

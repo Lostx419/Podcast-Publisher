@@ -18,6 +18,7 @@ const state = {
   jobTimer: null,
   videoTask: null,
   videoTimer: null,
+  videoResolution: null,
   crop: null,
   modalCleanup: null,
   previewUrls: [],
@@ -204,10 +205,12 @@ async function openEpisode(id) {
   state.validation = null;
   state.activeJob = null;
   state.videoTask = null;
+  state.videoResolution = null;
   try {
     const data = await api(`/api/episodes/${encodeURIComponent(id)}`);
     state.episode = data.episode;
     state.videoTask = data.episode.videoTask || null;
+    state.videoResolution = state.videoTask?.resolution || videoResolutionOf(data.episode.video) || '720p';
     renderSidebar();
     renderEpisode();
     const recentActive = data.episode.lastJobs?.find((job) => ['queued', 'running'].includes(job.status)) || data.episode.lastJobs?.[0];
@@ -229,6 +232,7 @@ function showHome() {
   state.episode = null;
   state.validation = null;
   state.videoTask = null;
+  state.videoResolution = null;
   renderSidebar();
   renderHome();
 }
@@ -288,6 +292,7 @@ function openView(view) {
   state.view = view;
   state.episode = null;
   state.videoTask = null;
+  state.videoResolution = null;
   renderSidebar();
   if (view === 'settings') renderSettings();
   else if (view === 'diagnostics') renderDiagnostics();
@@ -440,7 +445,7 @@ function renderSettings() {
             <label class="check-row" style="margin-top:10px"><input type="checkbox" name="yt_made_for_kids" ${yt.made_for_kids ? 'checked' : ''}>标记为面向儿童的内容</label>
             <div class="status-row" style="margin-top:12px"><span class="muted small-text">API 授权状态</span>${youtubeAuthPill(state.bootstrap.youtubeAuth)}</div>
             <div class="button-row" style="margin-top:9px"><button type="button" class="button small primary" id="youtube-auth-button">授权 YouTube</button><button type="button" class="button small ghost" id="youtube-disconnect-button">断开授权</button></div>
-            <div class="hint" style="margin-top:10px">视频平台使用 720p video.mp4 与 1920×1080 主封面，不需要方形裁切。</div>
+            <div class="hint" style="margin-top:10px">视频平台使用 720p 或 1080p video.mp4 与 1920×1080 主封面，不需要方形裁切。</div>
           </div>
         </div>
       </section>
@@ -588,7 +593,7 @@ function showHelp() {
     <ol style="line-height:1.9;padding-left:20px">
       <li><strong>首次设置：</strong>填写节目名称、各平台目标，以及 Bilibili 默认合集和 YouTube OAuth 信息。</li>
       <li><strong>登录或授权：</strong>小宇宙、喜马拉雅、网易云音乐、Bilibili 在专用浏览器里手动登录一次；YouTube 在设置页点击“授权 YouTube”完成 Google OAuth。</li>
-      <li><strong>每一期：</strong>新建节目 → 填标题、简介和标签 → 上传音频和 1920×1080 主封面；投音频平台时确认方图裁切，投 Bilibili / YouTube 时先生成 720p 视频。</li>
+      <li><strong>每一期：</strong>新建节目 → 填标题、简介和标签 → 上传音频和 1920×1080 主封面；投音频平台时确认方图裁切，投 Bilibili / YouTube 时先生成 720p（默认）或 1080p 视频。</li>
       <li><strong>先检查：</strong>点击“检查”查看资产、错误、警告、时长和时间轴。</li>
       <li><strong>准备或发布：</strong>“准备 / 预检”不会正式提交；正式发布时，YouTube 走官方 API，其他平台由浏览器完成定时/立即提交并核对结果。</li>
       <li><strong>出问题时：</strong>在诊断页导出脱敏故障包，把 ZIP 发给维护者即可。</li>
@@ -696,7 +701,7 @@ function renderEpisode() {
       </div>
     </section>
     <section class="card" id="video-card">
-      <div class="card-header"><h2>视频版</h2><span class="muted small-text">1920×1080 主封面 + 音频 → 1280×720 MP4</span></div>
+      <div class="card-header"><h2>视频版</h2><span class="muted small-text">1920×1080 主封面 + 音频 → 720p / 1080p MP4</span></div>
       <div id="video-panel"></div>
     </section>
     <section class="card">
@@ -802,6 +807,24 @@ function currentVideoTools() {
   };
 }
 
+const VIDEO_RESOLUTIONS = {
+  '720p': { label: '720p', width: 1280, height: 720, summary: '1280×720' },
+  '1080p': { label: '1080p', width: 1920, height: 1080, summary: '1920×1080' },
+};
+
+function videoResolutionOf(video) {
+  const profile = video?.metadata?.profile;
+  if (profile?.resolution === '720p' || profile?.resolution === '1080p') return profile.resolution;
+  const height = Number(profile?.height ?? video?.metadata?.actual?.height);
+  if (height === 1080) return '1080p';
+  if (height === 720) return '720p';
+  return null;
+}
+
+function currentVideoResolution() {
+  return state.videoResolution === '1080p' ? '1080p' : '720p';
+}
+
 function videoOutputText(video) {
   const actual = video.metadata?.actual || {};
   const width = Number(actual.width) || 1280;
@@ -868,14 +891,19 @@ function renderVideoPanel() {
   const video = state.episode.video || { exists: false, fresh: false, staleReasons: [] };
   const task = state.videoTask;
   const running = Boolean(task && ['queued', 'running'].includes(task.status));
+  const resolution = currentVideoResolution();
+  const resolutionInfo = VIDEO_RESOLUTIONS[resolution];
+  const existingResolution = videoResolutionOf(video);
+  const resolutionSelect = `<label class="video-resolution-field muted small-text">分辨率 <select id="video-resolution-select"><option value="720p"${resolution === '720p' ? ' selected' : ''}>720p（1280×720，默认）</option><option value="1080p"${resolution === '1080p' ? ' selected' : ''}>1080p（1920×1080）</option></select></label>`;
   let statusHtml = '';
 
   if (running) {
     const percent = task.percent != null && Number.isFinite(Number(task.percent))
       ? Math.max(0, Math.min(100, Number(task.percent)))
       : null;
+    const taskResolution = task.resolution === '1080p' ? '1080p' : task.resolution === '720p' ? '720p' : resolution;
     statusHtml = `<div class="video-status" data-task-id="${escapeHtml(task.id)}" data-status="${escapeHtml(task.status)}">
-      <div class="status-row"><div><strong>正在生成 720p 视频版</strong><div class="muted small-text">固定 H.264 + AAC，后台生成中</div></div><span class="pill info" id="video-progress-phase">${escapeHtml(VIDEO_PHASE_NAMES[task.phase] || '正在生成')}</span></div>
+      <div class="status-row"><div><strong>正在生成 ${taskResolution} 视频版</strong><div class="muted small-text">固定 H.264 + AAC，后台生成中</div></div><span class="pill info" id="video-progress-phase">${escapeHtml(VIDEO_PHASE_NAMES[task.phase] || '正在生成')}</span></div>
       <div class="upload-progress video-progress ${percent == null ? 'indeterminate' : ''}"><span id="video-progress-bar" style="${percent == null ? '' : `width:${percent}%`}"></span></div>
       <div class="video-progress-meta" id="video-progress-meta">${escapeHtml(videoProgressText(task))}</div>
     </div>`;
@@ -884,13 +912,17 @@ function renderVideoPanel() {
       <div class="status-row"><div><strong>视频生成失败</strong><div class="muted small-text">已有视频不会被删除，可以修正问题后重试</div></div><span class="pill error">失败</span></div>
       <div class="error-text" style="margin-top:10px">${escapeHtml(task.code ? `[${task.code}] ` : '')}${escapeHtml(task.error || '未知错误')}</div>
       ${task.details?.stderrTail ? `<details class="video-error-details"><summary>查看 FFmpeg 输出</summary><pre class="code">${escapeHtml(task.details.stderrTail)}</pre></details>` : ''}
-      <div class="button-row" style="margin-top:12px"><button class="button" id="video-generate-button" ${ffmpegOk && ready.ok ? '' : 'disabled'}>重新生成视频</button>${!ffmpegOk ? '<span class="muted small-text">需要先安装 FFmpeg</span>' : (!ready.ok ? '<span class="muted small-text">需要先准备音频和 1920×1080 主封面</span>' : '')}</div>
+      <div class="button-row" style="margin-top:12px">${resolutionSelect}<button class="button" id="video-generate-button" ${ffmpegOk && ready.ok ? '' : 'disabled'}>重新生成 ${resolutionInfo.label} 视频</button>${!ffmpegOk ? '<span class="muted small-text">需要先安装 FFmpeg</span>' : (!ready.ok ? '<span class="muted small-text">需要先准备音频和 1920×1080 主封面</span>' : '')}</div>
     </div>`;
   } else if (video.exists && video.fresh) {
+    const switchHint = existingResolution && existingResolution !== resolution
+      ? `<div class="muted small-text" style="margin-top:8px">当前文件是 ${existingResolution}，点击后会按 ${resolution} 重新生成。</div>`
+      : '';
     statusHtml = `<div class="video-status">
       <div class="status-row"><div><strong>视频版已生成</strong><div class="muted small-text">${escapeHtml(videoOutputText(video))}</div></div><span class="pill ok">可播放</span></div>
       <div class="muted small-text" style="margin-top:8px">生成于 ${escapeHtml(formatDate(video.metadata?.generatedAt))} · 已记录音频和主封面的来源信息</div>
-      <div class="button-row" style="margin-top:12px"><button class="button small" id="video-generate-button" ${ffmpegOk && ready.ok ? '' : 'disabled'}>重新生成</button>${!ffmpegOk ? '<span class="muted small-text">当前未检测到 FFmpeg，无法重新生成</span>' : ''}</div>
+      ${switchHint}
+      <div class="button-row" style="margin-top:12px">${resolutionSelect}<button class="button small" id="video-generate-button" ${ffmpegOk && ready.ok ? '' : 'disabled'}>按 ${resolutionInfo.label} 重新生成</button>${!ffmpegOk ? '<span class="muted small-text">当前未检测到 FFmpeg，无法重新生成</span>' : ''}</div>
     </div>`;
   } else if (!ffmpegOk) {
     statusHtml = `<div class="video-status">
@@ -903,22 +935,26 @@ function renderVideoPanel() {
     statusHtml = `<div class="video-status">
       <div class="status-row"><div><strong>视频版需要重新生成</strong><div class="muted small-text">${escapeHtml(videoOutputText(video))}</div></div><span class="pill warn">已过期</span></div>
       <div class="issue warning" style="margin-top:12px"><span class="issue-level">变化</span><div>${escapeHtml(reasons)}。旧文件仍可预览，但建议重新生成后再用于视频平台上传。</div></div>
-      <div class="button-row" style="margin-top:12px"><button class="button" id="video-generate-button" ${ready.ok ? '' : 'disabled'}>重新生成视频</button>${!ready.ok ? '<span class="muted small-text">需要先准备音频和 1920×1080 主封面</span>' : ''}</div>
+      <div class="button-row" style="margin-top:12px">${resolutionSelect}<button class="button" id="video-generate-button" ${ready.ok ? '' : 'disabled'}>重新生成 ${resolutionInfo.label} 视频</button>${!ready.ok ? '<span class="muted small-text">需要先准备音频和 1920×1080 主封面</span>' : ''}</div>
     </div>`;
   } else {
     const missing = [];
     if (!ready.audio) missing.push('音频');
     if (!ready.cover) missing.push('1920×1080 主封面');
     statusHtml = `<div class="video-status">
-      <div class="status-row"><div><strong>尚未生成视频版</strong><div class="muted small-text">输出 1280×720 · 30fps · H.264 低码率 · AAC 128 kbps</div></div><span class="pill muted">未生成</span></div>
+      <div class="status-row"><div><strong>尚未生成视频版</strong><div class="muted small-text">输出 ${resolutionInfo.summary} · 30fps · H.264 低码率 · AAC 128 kbps</div></div><span class="pill muted">未生成</span></div>
       <div class="muted small-text" style="margin-top:8px">${missing.length ? `还需要：${escapeHtml(missing.join('、'))}` : '将使用当前 16:9 主封面作为首帧和静态画面，生成与音频等长的 MP4。'}</div>
-      <div class="button-row" style="margin-top:12px"><button class="button primary" id="video-generate-button" ${ready.ok ? '' : 'disabled'}>生成 720p 视频</button>${missing.length ? '<span class="muted small-text">补全后再生成</span>' : ''}</div>
+      <div class="button-row" style="margin-top:12px">${resolutionSelect}<button class="button primary" id="video-generate-button" ${ready.ok ? '' : 'disabled'}>生成 ${resolutionInfo.label} 视频</button>${missing.length ? '<span class="muted small-text">补全后再生成</span>' : ''}</div>
     </div>`;
   }
 
   panel.innerHTML = `${statusHtml}${videoPreviewHtml(video)}`;
   $('#video-generate-button')?.addEventListener('click', startVideoGeneration);
   $('#video-refresh-tools-button')?.addEventListener('click', refreshVideoTools);
+  $('#video-resolution-select')?.addEventListener('change', (event) => {
+    state.videoResolution = event.target.value === '1080p' ? '1080p' : '720p';
+    renderVideoPanel();
+  });
 }
 
 function clearVideoPolling() {
@@ -950,16 +986,19 @@ async function refreshVideoTools() {
 
 async function startVideoGeneration() {
   if (!state.episode) return;
+  const resolution = currentVideoResolution();
   const button = $('#video-generate-button');
   if (button) button.disabled = true;
   try {
-    const data = await api(`/api/episodes/${encodeURIComponent(state.episode.id)}/video-generate`, { method: 'POST' });
+    const data = await api(`/api/episodes/${encodeURIComponent(state.episode.id)}/video-generate`, { method: 'POST', body: { resolution } });
     state.videoTask = data.task;
     state.episode.video = data.video;
     if (data.mediaTools) state.bootstrap.mediaTools = data.mediaTools;
+    const startedResolution = data.profile?.resolution || resolution;
+    state.videoResolution = startedResolution;
     renderVideoPanel();
     startVideoPolling();
-    toast('已开始生成 720p 视频版');
+    toast(`已开始生成 ${startedResolution} 视频版`);
   } catch (err) {
     if (err.mediaTools) state.bootstrap.mediaTools = err.mediaTools;
     if (err.task) {
@@ -994,7 +1033,7 @@ function startVideoPolling() {
       clearVideoPolling();
       renderVideoPanel();
       if (previous && ['queued', 'running'].includes(previous.status)) {
-        if (state.videoTask?.status === 'completed') toast('720p 视频版已生成', 'success');
+        if (state.videoTask?.status === 'completed') toast(`${state.videoTask.resolution || currentVideoResolution()} 视频版已生成`, 'success');
         else if (state.videoTask?.status === 'failed') toast(`视频生成失败：${state.videoTask.error || '未知错误'}`, 'error');
       }
     } catch (err) {

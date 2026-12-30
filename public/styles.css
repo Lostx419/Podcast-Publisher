@@ -165,6 +165,8 @@ pre.code { background: #101828; color: #d0d5dd; padding: 13px; border-radius: 9p
 .video-error-details { margin-top: 10px; }
 .video-error-details summary { cursor: pointer; color: var(--muted); font-size: 12px; }
 .video-error-details pre.code { margin: 8px 0 0; max-height: 180px; }
+.video-resolution-field { display: inline-flex; align-items: center; gap: 6px; white-space: nowrap; }
+.video-resolution-field select { width: auto; padding: 6px 8px; font-size: 12px; }
 @keyframes video-progress-slide {
   0% { transform: translateX(-110%); }
   100% { transform: translateX(300%); }

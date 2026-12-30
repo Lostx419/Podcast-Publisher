@@ -19,7 +19,7 @@ import { buildSupportBundle, logEvent, readRecentEvents, cliVersion } from './lo
 import { BrowserManager } from './browser.mjs';
 import { ADAPTERS, PLATFORM_META } from './adapters/index.mjs';
 import { JobManager } from './jobs.mjs';
-import { VIDEO_PROFILE, buildVideoSourceRecord, detectMediaTools, getVideoState, probeVideo, renderVideo } from './video.mjs';
+import { DEFAULT_VIDEO_RESOLUTION, VIDEO_PROFILES, VIDEO_PROFILE, buildVideoSourceRecord, detectMediaTools, getVideoState, normalizeVideoResolution, probeVideo, renderVideo, videoProfileFor } from './video.mjs';
 import { escapeHtml } from './adapters/common.mjs';
 import {
   YOUTUBE_OAUTH_CALLBACK_PATH, clearYoutubeToken, createPkcePair, createYoutubeAuthorizationUrl,
@@ -318,12 +318,14 @@ export function createPublisherApp(options = {}) {
     return next;
   }
 
-  function startVideoGenerationTask({ episode, audioPath, coverPath, tools }) {
+  function startVideoGenerationTask({ episode, audioPath, coverPath, tools, resolution = DEFAULT_VIDEO_RESOLUTION }) {
     const episodeId = episode.id;
+    const videoProfile = videoProfileFor(resolution);
     const startedAt = new Date().toISOString();
     const task = {
       id: `video-${Date.now()}-${crypto.randomBytes(3).toString('hex')}`,
       episodeId,
+      resolution: videoProfile.resolution,
       status: 'running',
       phase: 'checking-sources',
       percent: 0,
@@ -355,6 +357,7 @@ export function createPublisherApp(options = {}) {
           tempPath,
           durationSec,
           tools,
+          resolution: videoProfile.resolution,
           onProgress: (progress) => {
             if (videoTasks.get(episodeId)?.status !== 'running') return;
             updateVideoTask(episodeId, {
@@ -374,7 +377,7 @@ export function createPublisherApp(options = {}) {
           file: 'video.mp4',
           sourceAudio,
           sourceCover,
-          profile: VIDEO_PROFILE,
+          profile: videoProfile,
           actual,
           ffmpegVersion: result.ffmpegVersion,
         };
@@ -394,8 +397,8 @@ export function createPublisherApp(options = {}) {
           episodeId,
           sizeBytes: result.sizeBytes,
           durationSec: actual?.durationSec ?? durationSec,
-          width: actual?.width ?? VIDEO_PROFILE.width,
-          height: actual?.height ?? VIDEO_PROFILE.height,
+          width: actual?.width ?? videoProfile.width,
+          height: actual?.height ?? videoProfile.height,
         });
       } catch (err) {
         await fs.promises.rm(tempPath, { force: true }).catch(() => {});
@@ -669,6 +672,8 @@ export function createPublisherApp(options = {}) {
             task: publicVideoTask(videoTasks.get(id)),
             mediaTools: tools,
             profile: VIDEO_PROFILE,
+            profiles: VIDEO_PROFILES,
+            defaultResolution: DEFAULT_VIDEO_RESOLUTION,
           });
         }
 
@@ -679,6 +684,16 @@ export function createPublisherApp(options = {}) {
               error: '这一期的视频正在生成，请等待当前任务完成。',
               code: 'VIDEO_IN_PROGRESS',
               task: publicVideoTask(active),
+            });
+          }
+          const body = await readJsonBody(req, 16 * 1024);
+          const resolution = normalizeVideoResolution(body?.resolution);
+          if (!resolution) {
+            return json(res, 400, {
+              error: '视频分辨率仅支持 720p 或 1080p。',
+              code: 'VIDEO_RESOLUTION_INVALID',
+              profiles: VIDEO_PROFILES,
+              defaultResolution: DEFAULT_VIDEO_RESOLUTION,
             });
           }
           const tools = refreshMediaTools();
@@ -702,13 +717,15 @@ export function createPublisherApp(options = {}) {
           if (coverDims?.width !== 1920 || coverDims?.height !== 1080) {
             return json(res, 400, { error: '视频版必须使用 1920×1080 主封面。', code: 'COVER_SIZE_INVALID' });
           }
-          const task = startVideoGenerationTask({ episode, audioPath, coverPath, tools });
+          const task = startVideoGenerationTask({ episode, audioPath, coverPath, tools, resolution });
           logEvent(dataDir, { level: 'info', scope: 'video', message: 'Episode video generation started', episodeId: id });
           return json(res, 202, {
             video: getVideoState(episode),
             task: publicVideoTask(task),
             mediaTools: tools,
-            profile: VIDEO_PROFILE,
+            profile: videoProfileFor(resolution),
+            profiles: VIDEO_PROFILES,
+            defaultResolution: DEFAULT_VIDEO_RESOLUTION,
           });
         }
 

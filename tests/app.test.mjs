@@ -94,6 +94,17 @@ test('local web API creates, validates, and exports an episode', async () => {
     assert.equal(videoState.video.exists, false);
     assert.equal(videoState.profile.width, 1280);
     assert.equal(videoState.profile.height, 720);
+    assert.equal(videoState.defaultResolution, '720p');
+    assert.equal(videoState.profiles['1080p'].width, 1920);
+    assert.equal(videoState.profiles['1080p'].height, 1080);
+
+    response = await fetch(base + '/api/episodes/1/video-generate', {
+      method: 'POST',
+      headers: { ...headers, 'content-type': 'application/json' },
+      body: JSON.stringify({ resolution: '4k' }),
+    });
+    assert.equal(response.status, 400);
+    assert.equal((await response.json()).code, 'VIDEO_RESOLUTION_INVALID');
 
     const coverDesign = {
       templateId: 'four-grid',

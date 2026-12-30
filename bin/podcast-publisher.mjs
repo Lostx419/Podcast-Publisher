@@ -76,7 +76,7 @@ try {
       console.log(`Data:    ${result.dataDir}`);
       console.log(`Node:    ${result.node}`);
       console.log(`Browser: ${result.browser || 'NOT FOUND (install Chrome or Edge)'}`);
-      console.log(`FFmpeg:  ${result.ffmpeg ? 'available (video generation ready)' : 'NOT FOUND (required for 720p video generation)'}`);
+      console.log(`FFmpeg:  ${result.ffmpeg ? 'available (video generation ready)' : 'NOT FOUND (required for 720p/1080p video generation)'}`);
       console.log(`ffprobe: ${result.ffprobe ? 'available' : 'not installed (built-in probing will be used)'}`);
       console.log(`Show:    ${result.show.name} (${result.show.id})`);
       console.log(`Episodes:${result.episodes}`);

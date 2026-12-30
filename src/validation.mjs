@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { PLATFORMS, platformKind, readEpisode, loadShow, readCoverCrop } from './store.mjs';
-import { getVideoState } from './video.mjs';
+import { getVideoState, isSupportedVideoSize } from './video.mjs';
 import { humanBytes, readImageDimensions, sha256File, probeAudio, formatDuration } from './media.mjs';
 
 function cpLength(text) { return Array.from(String(text || '')).length; }
@@ -201,7 +201,7 @@ export function validateEpisode(dataDir, id, options = {}) {
     if (videoPlatforms.length) {
       const state = getVideoState(episode);
       const videoPath = path.join(episode.dir, 'video.mp4');
-      if (!state.exists || !fs.existsSync(videoPath)) add('error', 'VIDEO_MISSING', '视频平台需要先生成 720p 视频版。', 'video');
+      if (!state.exists || !fs.existsSync(videoPath)) add('error', 'VIDEO_MISSING', '视频平台需要先生成 720p 或 1080p 视频版。', 'video');
       else if (!state.fresh) {
         const reasons = (state.staleReasons || []).map((reason) => ({ audio: '音频', cover: '主封面', metadata: '生成记录' }[reason] || reason)).join('、') || '来源文件已变化';
         add('error', 'VIDEO_STALE', `视频版已过期（${reasons}），请重新生成。`, 'video');
@@ -218,7 +218,7 @@ export function validateEpisode(dataDir, id, options = {}) {
           totalBitrateBps: Number.isFinite(Number(actual.totalBitrateBps)) ? Number(actual.totalBitrateBps) : null,
           generatedAt: state.metadata?.generatedAt || null,
         };
-        if (videoInfo.width !== 1280 || videoInfo.height !== 720) add('error', 'VIDEO_DIMENSIONS', `视频版必须是 1280×720，当前 ${videoInfo.width || '?'}×${videoInfo.height || '?'}。`, 'video');
+        if (!isSupportedVideoSize(videoInfo.width, videoInfo.height)) add('error', 'VIDEO_DIMENSIONS', `视频版必须是 1280×720 或 1920×1080，当前 ${videoInfo.width || '?'}×${videoInfo.height || '?'}。`, 'video');
         add('info', 'VIDEO', `视频版：${videoInfo.width || '?'}×${videoInfo.height || '?'}，${formatDuration(videoInfo.durationSec)}，${humanBytes(stat.size)}。`);
       }
     }
