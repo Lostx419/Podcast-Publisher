@@ -19,6 +19,8 @@ const state = {
   videoTask: null,
   videoTimer: null,
   videoResolution: null,
+  ffmpegInstall: null,
+  ffmpegTimer: null,
   crop: null,
   modalCleanup: null,
   previewUrls: [],
@@ -191,9 +193,10 @@ function updateShell() {
   renderSidebar();
 }
 
-async function loadEpisodeList() {
-  const boot = await api('/api/bootstrap');
+async function loadEpisodeList(refresh = false) {
+  const boot = await api('/api/bootstrap' + (refresh ? '?refresh=1' : ''));
   state.bootstrap = boot;
+  state.ffmpegInstall = boot.ffmpegInstall || state.ffmpegInstall;
   updateShell();
   return boot;
 }
@@ -201,6 +204,7 @@ async function loadEpisodeList() {
 async function openEpisode(id) {
   clearJobPolling();
   clearVideoPolling();
+  clearFfmpegPolling();
   state.view = 'episode';
   state.validation = null;
   state.activeJob = null;
@@ -211,6 +215,8 @@ async function openEpisode(id) {
     state.episode = data.episode;
     state.videoTask = data.episode.videoTask || null;
     state.videoResolution = state.videoTask?.resolution || videoResolutionOf(data.episode.video) || '720p';
+    state.ffmpegInstall = data.episode.ffmpegInstall || state.ffmpegInstall;
+    if (data.episode.mediaTools) state.bootstrap.mediaTools = data.episode.mediaTools;
     renderSidebar();
     renderEpisode();
     const recentActive = data.episode.lastJobs?.find((job) => ['queued', 'running'].includes(job.status)) || data.episode.lastJobs?.[0];
@@ -228,11 +234,13 @@ async function openEpisode(id) {
 function showHome() {
   clearJobPolling();
   clearVideoPolling();
+  clearFfmpegPolling();
   state.view = 'home';
   state.episode = null;
   state.validation = null;
   state.videoTask = null;
   state.videoResolution = null;
+  state.ffmpegInstall = null;
   renderSidebar();
   renderHome();
 }
@@ -289,14 +297,18 @@ async function createEpisode() {
 function openView(view) {
   clearJobPolling();
   clearVideoPolling();
+  clearFfmpegPolling();
   state.view = view;
   state.episode = null;
   state.videoTask = null;
   state.videoResolution = null;
+  state.ffmpegInstall = view === 'diagnostics' ? (state.bootstrap?.ffmpegInstall || null) : null;
   renderSidebar();
   if (view === 'settings') renderSettings();
-  else if (view === 'diagnostics') renderDiagnostics();
-  else renderHome();
+  else if (view === 'diagnostics') {
+    renderDiagnostics();
+    if (ffmpegInstallActive()) startFfmpegPolling();
+  } else renderHome();
 }
 
 function youtubeCallbackUri() {
@@ -468,6 +480,29 @@ function renderDiagnostics() {
   $('#breadcrumb').textContent = '登录与错误日志';
   const boot = state.bootstrap;
   const events = (boot.recentEvents || []).slice(-25).reverse();
+  const ffmpegTools = boot.mediaTools?.ffmpeg || {};
+  const ffmpegOk = Boolean(ffmpegTools.available ?? boot.platform?.hasFfmpeg);
+  const ffmpegInstall = state.ffmpegInstall || boot.ffmpegInstall || null;
+  const ffmpegInstalling = ffmpegInstallActive(ffmpegInstall);
+  const ffmpegWindows = boot.platform?.os === 'win32';
+  let ffmpegStatus = '';
+  let ffmpegActions = '';
+  if (ffmpegOk) {
+    const source = ffmpegTools.source === 'managed' ? '数据目录内置' : '系统 PATH';
+    ffmpegStatus = `已安装（${source}）${ffmpegTools.version ? ` · ${escapeHtml(ffmpegTools.version)}` : ''}`;
+  } else if (ffmpegInstalling) {
+    const phaseNames = { downloading: '下载中', extracting: '解压中', verifying: '校验中' };
+    const percent = ffmpegInstall.percent != null && Number.isFinite(Number(ffmpegInstall.percent))
+      ? Math.max(0, Math.min(100, Number(ffmpegInstall.percent)))
+      : null;
+    ffmpegStatus = `正在自动安装 · ${phaseNames[ffmpegInstall.status] || '安装中'}${percent != null ? ` ${Math.round(percent)}%` : ''}`;
+  } else if (ffmpegInstall?.status === 'failed') {
+    ffmpegStatus = `自动安装失败：${escapeHtml(ffmpegInstall.error || '未知错误')}`;
+    ffmpegActions = `${ffmpegWindows ? '<button class="button small primary" id="diagnostics-ffmpeg-install-button">重试自动安装</button>' : ''}<button class="button small" id="diagnostics-refresh-ffmpeg-button">重新检测 FFmpeg</button>`;
+  } else {
+    ffmpegStatus = ffmpegWindows ? '未安装，可自动下载便携版（约 50MB 起）' : '未安装，请手动安装 ffmpeg';
+    ffmpegActions = `${ffmpegWindows ? '<button class="button small primary" id="diagnostics-ffmpeg-install-button">自动安装 FFmpeg</button>' : ''}<button class="button small" id="diagnostics-refresh-ffmpeg-button">重新检测 FFmpeg</button>`;
+  }
   const platformRows = Object.entries(PLATFORM_NAMES).map(([id, name]) => {
     const meta = boot.platforms?.[id] || {};
     const isOauth = meta.authType === 'oauth';
@@ -490,8 +525,10 @@ function renderDiagnostics() {
       <div class="settings-grid">
         <strong>数据目录</strong><span class="mono small-text">${escapeHtml(boot.dataDir)}</span>
         <strong>Node</strong><span>${escapeHtml(boot.platform.node)} · ${escapeHtml(boot.platform.os)} / ${escapeHtml(boot.platform.arch)}</span>
+        <strong>FFmpeg</strong><span>${ffmpegStatus}</span>
         <strong>ffprobe</strong><span>${boot.platform.hasFfprobe ? '已安装，将使用精确媒体信息' : '未安装，使用内置解析器'}</span>
         <strong>专用浏览器</strong><span id="browser-detail">${boot.browser?.running ? `${escapeHtml(boot.browser.browser || 'Chrome')}，端口 ${boot.browser.port}` : '未运行'}</span></div>
+      ${ffmpegActions ? `<div class="button-row" style="margin-top:12px">${ffmpegActions}</div>` : ''}
       <div class="button-row" style="margin-top:14px"><button class="button primary" id="start-browser-button">启动专用浏览器</button><button class="button" id="check-all-login-button">检查全部平台状态</button></div>
     </section>
     <section class="card">
@@ -517,7 +554,26 @@ function renderDiagnostics() {
   $$('[data-youtube-auth]').forEach((button) => button.addEventListener('click', () => startYoutubeOAuth()));
   $$('[data-check-login]').forEach((button) => button.addEventListener('click', () => checkLogins([button.dataset.checkLogin])));
   $('#export-bundle-button').addEventListener('click', exportSupportBundle);
+  $('#diagnostics-ffmpeg-install-button')?.addEventListener('click', startFfmpegInstall);
+  $('#diagnostics-refresh-ffmpeg-button')?.addEventListener('click', refreshDiagnosticsFfmpeg);
   $('#refresh-diagnostics-button').addEventListener('click', async () => { await loadEpisodeList(); renderDiagnostics(); });
+}
+
+async function refreshDiagnosticsFfmpeg() {
+  try {
+    await loadEpisodeList(true);
+    if (state.view === 'diagnostics') renderDiagnostics();
+    if (state.bootstrap?.mediaTools?.ffmpeg?.available) {
+      toast('已检测到 FFmpeg', 'success');
+    } else if (ffmpegInstallActive()) {
+      startFfmpegPolling();
+      toast('FFmpeg 仍在自动安装中');
+    } else {
+      toast(state.ffmpegInstall?.status === 'failed' ? 'FFmpeg 自动安装失败，请重试或手动安装' : '仍未检测到 FFmpeg', 'error');
+    }
+  } catch (err) {
+    toast(err.message, 'error');
+  }
 }
 
 async function startBrowser() {
@@ -746,6 +802,7 @@ function renderEpisode() {
   bindDropzone($('#single-cover-panel'), (file) => uploadSingleCover(file), /\.(jpg|jpeg|png|webp|bmp)$/i);
   renderValidationPanel();
   renderVideoPanel();
+  if (ffmpegInstallActive()) startFfmpegPolling();
   const job = state.activeJob || episode.lastJobs?.[0] || null;
   updateJobPanel(job);
   loadEpisodePreviews();
@@ -823,6 +880,16 @@ function videoResolutionOf(video) {
 
 function currentVideoResolution() {
   return state.videoResolution === '1080p' ? '1080p' : '720p';
+}
+
+const FFMPEG_INSTALL_PHASES = ['downloading', 'extracting', 'verifying'];
+
+function ffmpegInstallActive(install = state.ffmpegInstall) {
+  return Boolean(install && FFMPEG_INSTALL_PHASES.includes(install.status));
+}
+
+function urlHost(value) {
+  try { return new URL(value).hostname; } catch { return ''; }
 }
 
 function videoOutputText(video) {
@@ -925,11 +992,38 @@ function renderVideoPanel() {
       <div class="button-row" style="margin-top:12px">${resolutionSelect}<button class="button small" id="video-generate-button" ${ffmpegOk && ready.ok ? '' : 'disabled'}>按 ${resolutionInfo.label} 重新生成</button>${!ffmpegOk ? '<span class="muted small-text">当前未检测到 FFmpeg，无法重新生成</span>' : ''}</div>
     </div>`;
   } else if (!ffmpegOk) {
-    statusHtml = `<div class="video-status">
-      <div class="status-row"><div><strong>视频生成不可用</strong><div class="muted small-text">需要本机安装 FFmpeg</div></div><span class="pill error">FFmpeg 未安装</span></div>
-      <div class="issue warning" style="margin-top:12px"><span class="issue-level">安装</span><div>Windows 可在终端执行 <code>winget install Gyan.FFmpeg</code>；macOS 可用 <code>brew install ffmpeg</code>。安装后点击重新检测。</div></div>
-      <div class="button-row" style="margin-top:12px"><button class="button" id="video-refresh-tools-button">重新检测 FFmpeg</button></div>
-    </div>`;
+    const install = state.ffmpegInstall;
+    const installing = ffmpegInstallActive(install);
+    const failed = install?.status === 'failed';
+    const isWindows = state.bootstrap?.platform?.os === 'win32';
+    if (installing) {
+      const percent = install.percent != null && Number.isFinite(Number(install.percent))
+        ? Math.max(0, Math.min(100, Number(install.percent)))
+        : null;
+      const phaseNames = { downloading: '下载中', extracting: '解压中', verifying: '校验中' };
+      const received = Number(install.receivedBytes) || 0;
+      const total = Number(install.totalBytes) || 0;
+      const sizeText = total > 0 ? `${formatBytes(received)} / ${formatBytes(total)}` : (received > 0 ? `已下载 ${formatBytes(received)}` : '');
+      const host = install.sourceUrl ? urlHost(install.sourceUrl) : '';
+      statusHtml = `<div class="video-status">
+        <div class="status-row"><div><strong>正在自动安装 FFmpeg 视频组件</strong><div class="muted small-text">无需手动操作，完成后会自动启用视频生成（约 50MB 起）</div></div><span class="pill info">${escapeHtml(phaseNames[install.status] || '安装中')}${percent != null ? ` ${Math.round(percent)}%` : ''}</span></div>
+        <div class="upload-progress video-progress ${percent == null ? 'indeterminate' : ''}"><span style="${percent == null ? '' : `width:${percent}%`}"></span></div>
+        <div class="video-progress-meta">${escapeHtml(sizeText || '正在连接下载源…')}${host ? ` · ${escapeHtml(host)}` : ''}</div>
+      </div>`;
+    } else if (failed) {
+      statusHtml = `<div class="video-status">
+        <div class="status-row"><div><strong>FFmpeg 自动安装失败</strong><div class="muted small-text">视频版需要 FFmpeg；可以重试，或手动安装</div></div><span class="pill error">失败</span></div>
+        <div class="error-text" style="margin-top:10px">${escapeHtml(install.error || '未知错误')}</div>
+        <div class="button-row" style="margin-top:12px">${isWindows ? '<button class="button primary" id="ffmpeg-install-button">重试自动安装</button>' : ''}<button class="button" id="video-refresh-tools-button">重新检测 FFmpeg</button></div>
+        <div class="issue warning" style="margin-top:12px"><span class="issue-level">手动</span><div>Windows 可在终端执行 <code>winget install Gyan.FFmpeg</code>；macOS 可用 <code>brew install ffmpeg</code>，安装后点击“重新检测 FFmpeg”。</div></div>
+      </div>`;
+    } else {
+      statusHtml = `<div class="video-status">
+        <div class="status-row"><div><strong>视频生成不可用</strong><div class="muted small-text">需要本机安装 FFmpeg</div></div><span class="pill error">FFmpeg 未安装</span></div>
+        <div class="issue warning" style="margin-top:12px"><span class="issue-level">安装</span><div>Windows 可自动下载便携版 FFmpeg（约 50MB 起，保存在数据目录，不改系统环境）；macOS 可用 <code>brew install ffmpeg</code>。</div></div>
+        <div class="button-row" style="margin-top:12px">${isWindows ? '<button class="button primary" id="ffmpeg-install-button">自动安装 FFmpeg</button>' : ''}<button class="button" id="video-refresh-tools-button">重新检测 FFmpeg</button></div>
+      </div>`;
+    }
   } else if (video.exists) {
     const reasons = (video.staleReasons || []).map((reason) => VIDEO_STALE_REASON_NAMES[reason] || reason).join('、') || '来源文件已变化';
     statusHtml = `<div class="video-status">
@@ -951,6 +1045,7 @@ function renderVideoPanel() {
   panel.innerHTML = `${statusHtml}${videoPreviewHtml(video)}`;
   $('#video-generate-button')?.addEventListener('click', startVideoGeneration);
   $('#video-refresh-tools-button')?.addEventListener('click', refreshVideoTools);
+  $('#ffmpeg-install-button')?.addEventListener('click', startFfmpegInstall);
   $('#video-resolution-select')?.addEventListener('change', (event) => {
     state.videoResolution = event.target.value === '1080p' ? '1080p' : '720p';
     renderVideoPanel();
@@ -962,12 +1057,102 @@ function clearVideoPolling() {
   state.videoTimer = null;
 }
 
+function clearFfmpegPolling() {
+  if (state.ffmpegTimer) clearTimeout(state.ffmpegTimer);
+  state.ffmpegTimer = null;
+}
+
+function startFfmpegPolling() {
+  if (state.ffmpegTimer) return;
+  if (state.view === 'diagnostics') {
+    const pollDiagnostics = async () => {
+      state.ffmpegTimer = null;
+      if (state.view !== 'diagnostics') return;
+      try {
+        const boot = await api('/api/bootstrap');
+        if (state.view !== 'diagnostics') return;
+        const previous = state.ffmpegInstall;
+        state.bootstrap = boot;
+        state.ffmpegInstall = boot.ffmpegInstall || state.ffmpegInstall;
+        const stillInstalling = ffmpegInstallActive(state.ffmpegInstall);
+        if (stillInstalling) state.ffmpegTimer = setTimeout(pollDiagnostics, 800);
+        renderDiagnostics();
+        if (!stillInstalling) {
+          if (ffmpegInstallActive(previous) && state.ffmpegInstall?.status === 'completed') {
+            toast('FFmpeg 视频组件已安装完成', 'success');
+          } else if (ffmpegInstallActive(previous) && state.ffmpegInstall?.status === 'failed') {
+            toast(`FFmpeg 自动安装失败：${state.ffmpegInstall.error || '未知错误'}`, 'error');
+          }
+        }
+      } catch (err) {
+        if (state.view === 'diagnostics' && ffmpegInstallActive()) {
+          state.ffmpegTimer = setTimeout(pollDiagnostics, 2000);
+        }
+      }
+    };
+    state.ffmpegTimer = setTimeout(pollDiagnostics, 400);
+    return;
+  }
+  if (state.view !== 'episode' || !state.episode) return;
+  const episodeId = state.episode.id;
+  const poll = async () => {
+    state.ffmpegTimer = null;
+    if (state.view !== 'episode' || state.episode?.id !== episodeId) return;
+    try {
+      const data = await api(`/api/episodes/${encodeURIComponent(episodeId)}/video`);
+      if (state.view !== 'episode' || state.episode?.id !== episodeId) return;
+      const previous = state.ffmpegInstall;
+      state.ffmpegInstall = data.ffmpegInstall || state.ffmpegInstall;
+      if (data.mediaTools) {
+        state.bootstrap.mediaTools = data.mediaTools;
+        if (state.bootstrap.platform) {
+          state.bootstrap.platform.hasFfmpeg = Boolean(data.mediaTools.ffmpeg?.available);
+          state.bootstrap.platform.hasFfprobe = Boolean(data.mediaTools.ffprobe?.available);
+        }
+      }
+      if (data.video) state.episode.video = data.video;
+      if (data.task) state.videoTask = data.task;
+      renderVideoPanel();
+      if (ffmpegInstallActive(state.ffmpegInstall)) {
+        state.ffmpegTimer = setTimeout(poll, 800);
+        return;
+      }
+      if (ffmpegInstallActive(previous) && state.ffmpegInstall?.status === 'completed') {
+        toast('FFmpeg 视频组件已安装完成', 'success');
+      } else if (ffmpegInstallActive(previous) && state.ffmpegInstall?.status === 'failed') {
+        toast(`FFmpeg 自动安装失败：${state.ffmpegInstall.error || '未知错误'}`, 'error');
+      }
+    } catch (err) {
+      if (state.view === 'episode' && state.episode?.id === episodeId && ffmpegInstallActive()) {
+        state.ffmpegTimer = setTimeout(poll, 2000);
+      }
+    }
+  };
+  state.ffmpegTimer = setTimeout(poll, 400);
+}
+
+async function startFfmpegInstall() {
+  try {
+    const data = await api('/api/tools/ffmpeg/install', { method: 'POST' });
+    state.ffmpegInstall = data.install || state.ffmpegInstall;
+    if (data.mediaTools) state.bootstrap.mediaTools = data.mediaTools;
+    if (state.view === 'episode') renderVideoPanel();
+    else if (state.view === 'diagnostics') renderDiagnostics();
+    startFfmpegPolling();
+    if (ffmpegInstallActive()) toast('已开始自动安装 FFmpeg');
+    else if (data.install?.status === 'completed') toast('当前已安装 FFmpeg', 'success');
+  } catch (err) {
+    toast(err.message, 'error');
+  }
+}
+
 async function refreshVideoTools() {
   if (!state.episode) return;
   try {
     const data = await api(`/api/episodes/${encodeURIComponent(state.episode.id)}/video?refresh=1`);
     state.videoTask = data.task || null;
     state.episode.video = data.video;
+    if (data.ffmpegInstall) state.ffmpegInstall = data.ffmpegInstall;
     if (data.mediaTools) {
       state.bootstrap.mediaTools = data.mediaTools;
       if (state.bootstrap.platform) {
@@ -1023,6 +1208,7 @@ function startVideoPolling() {
       state.videoTask = data.task || null;
       state.episode.video = data.video;
       if (data.mediaTools) state.bootstrap.mediaTools = data.mediaTools;
+      if (data.ffmpegInstall) state.ffmpegInstall = data.ffmpegInstall;
       const active = state.videoTask && ['queued', 'running'].includes(state.videoTask.status);
       if (active) {
         if (previous?.id === state.videoTask.id) updateVideoProgressDom(state.videoTask);
@@ -1490,6 +1676,7 @@ async function loadEpisodeListQuietly() {
   try {
     const boot = await api('/api/bootstrap');
     state.bootstrap = boot;
+    state.ffmpegInstall = boot.ffmpegInstall || state.ffmpegInstall;
     updateShell();
   } catch {}
 }
@@ -1536,6 +1723,7 @@ function updateJobPanel(job) {
 async function boot() {
   try {
     state.bootstrap = await api('/api/bootstrap');
+    state.ffmpegInstall = state.bootstrap.ffmpegInstall || null;
     updateShell();
     renderHome();
   } catch (err) {
@@ -1547,5 +1735,5 @@ $('#new-episode-button').addEventListener('click', createEpisode);
 $('#home-button').addEventListener('click', showHome);
 $('#quick-help-button').addEventListener('click', showHelp);
 $$('.nav-button').forEach((button) => button.addEventListener('click', () => openView(button.dataset.view)));
-window.addEventListener('beforeunload', () => { clearJobPolling(); clearVideoPolling(); revokePreviewUrls(); });
+window.addEventListener('beforeunload', () => { clearJobPolling(); clearVideoPolling(); clearFfmpegPolling(); revokePreviewUrls(); });
 boot();

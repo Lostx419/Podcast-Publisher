@@ -19,6 +19,7 @@
 - 16:9 主封面：单图自动裁切铺满；四图使用 1920×1080 斜切模板，可拖动、缩放、交换四个槽位
 - 先从 1920×1080 主封面裁出 1080×1080 方形封面，方图只用于小宇宙、喜马拉雅和网易云音乐
 - 视频版：用音频和 16:9 主封面生成 720p（1280×720，默认）或 1080p（1920×1080）静态画面 MP4，可在网页预览、下载并检测源文件是否变化
+- 视频组件自动准备：Windows 启动时若缺少 FFmpeg，会在后台下载约 50MB 起的便携版到数据目录的 `tools\ffmpeg\`，不需要管理员权限，也不修改系统 PATH；网页显示进度，失败可重试或手动安装
 - Bilibili：使用专用浏览器上传视频，填写标题、简介、封面，设置分区（默认“游戏”），按每期标签选择话题/标签，精确匹配默认合集，设置创作声明与定时后自动点击投稿
 - YouTube：使用官方 Data API 上传 `video.mp4`、设置 1920×1080 缩略图，并加入设置中的默认播放列表
 - 专用 Chrome/Edge 配置目录，与日常浏览器隔离；小宇宙、喜马拉雅、网易云音乐和 Bilibili 只需登录一次
@@ -37,11 +38,11 @@
   - 如果不希望自动安装，可在运行前设置环境变量 `PODCAST_PUBLISHER_NO_AUTO_INSTALL=1`。
 - Google Chrome、Microsoft Edge 或其他 Chromium 浏览器
 - Windows 10/11、macOS 或 Linux（第一版重点验证 Windows）
-- **FFmpeg（生成视频版时必需）**：用于输出 720p / 1080p MP4，并读取视频编码信息。未安装时音频和封面功能仍可使用，网页的“视频版”区域会显示安装提示。
-  - Windows：`winget install Gyan.FFmpeg`
-  - macOS：`brew install ffmpeg`
-  - Linux：使用系统包管理器安装 `ffmpeg`
-  - 安装后请重新打开终端/启动程序，或在网页里点击“重新检测 FFmpeg”
+- **FFmpeg（生成视频版时必需）**：用于输出 720p / 1080p MP4，并读取视频编码信息。未安装时音频和封面功能仍可使用。
+  - Windows：启动工具时会自动检测 FFmpeg；缺失时在后台下载约 50MB 起的便携版到 `<数据目录>\tools\ffmpeg\`，不需要管理员权限，也不会修改系统 PATH 或要求重启终端。网页“视频版”和“登录与诊断”页面会显示进度，失败时可重试。
+  - 自动下载会优先使用国内较快的 npmmirror 镜像（FFmpeg + ffprobe，合计约 50MB）；失败时依次回退到 GitHub 的 `BtbN/FFmpeg-Builds` 和 `gyan.dev` 官方包（约 120–200MB）。如需自定义镜像，可设置环境变量 `PODCAST_PUBLISHER_FFMPEG_URL=<压缩包地址>`（支持 zip/tgz，会优先尝试）。设置 `PODCAST_PUBLISHER_NO_AUTO_INSTALL=1` 可关闭启动时自动安装。
+  - 如自动下载不可用（例如离线或网络受限），也可手动执行 `winget install Gyan.FFmpeg`，安装后点击“重新检测 FFmpeg”。
+  - macOS：`brew install ffmpeg`；Linux：使用系统包管理器安装 `ffmpeg`。目前仅 Windows 支持自动下载便携版。
 - 可选：`ffprobe`（通常随 FFmpeg 一起安装）。没有 `ffprobe` 时音频会回退到内置解析器，视频会使用已记录的回退元数据
 
 ## 启动
@@ -109,6 +110,8 @@ logs\                     脱敏日志、任务记录和失败截图
 support\                  导出的故障包
 browser-profile\          专用浏览器登录状态
 credentials\youtube-token.json  YouTube OAuth Token（仅本机）
+tools\ffmpeg\bin\ffmpeg.exe     自动下载的便携版 FFmpeg（仅 Windows 自动安装时生成）
+tools\ffmpeg\install.json       FFmpeg 安装来源、版本与压缩包 SHA-256
 ```
 
 这些目录不应提交到 GitHub，`.gitignore` 已忽略仓库内的对应位置。
@@ -168,6 +171,7 @@ credentials\youtube-token.json  YouTube OAuth Token（仅本机）
    - **四图模板**：一次选择 4 张图片，在斜切模板工作台中分别拖动、缩放、交换槽位，实时预览并生成 1920×1080 主封面。
    - 主封面生成后，如果目标包含小宇宙、喜马拉雅或网易云音乐，在裁切界面确认 1080×1080 方形封面；只投 Bilibili / YouTube 时可以跳过方图。
 5. 在“视频版”区域选择分辨率（默认 720p，可切换 1080p），然后点击“生成 720p 视频”（切换 1080p 后按钮文字会变为“生成 1080p 视频”）。
+   - 首次使用且系统没有 FFmpeg 时，Windows 会在后台自动下载便携版（约 50MB 起）；进度显示在“视频版”卡片，完成后即可生成。
    - 程序输出 1280×720（720p）或 1920×1080（1080p）、30fps、H.264、AAC 128 kbps 的 MP4，并使用 `+faststart`。
    - 生成过程中会显示进度、速度和预计剩余时间；完成后可以直接在网页播放或下载 `video.mp4`。
    - 如果之后更换音频或 16:9 主封面，旧视频会标记为“已过期”，点击“重新生成视频”即可。

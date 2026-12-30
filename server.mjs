@@ -14,7 +14,7 @@ const dataDir = path.resolve(argValue(args, '--data-dir') || defaultDataDir());
 const noOpen = args.includes('--no-open');
 const headlessBrowser = args.includes('--headless-browser');
 const requestedPort = argValue(args, '--port');
-const app = createPublisherApp({ dataDir, port: requestedPort ? Number(requestedPort) : 4173, headlessBrowser });
+const app = createPublisherApp({ dataDir, port: requestedPort ? Number(requestedPort) : 4173, headlessBrowser, autoInstallFfmpeg: true });
 
 let address;
 const attempts = requestedPort ? [Number(requestedPort)] : [4173, 4174, 4175, 4176, 4177];

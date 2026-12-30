@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { spawnSync } from 'node:child_process';
+import { managedFfmpegPath } from './ffmpeg-install.mjs';
 
 export function sha256File(filePath) {
   const hash = crypto.createHash('sha256');
@@ -82,32 +83,41 @@ export function readImageDimensions(filePath) {
   }
 }
 
-function probeWithFfprobe(filePath) {
-  const run = spawnSync('ffprobe', [
-    '-v', 'error',
-    '-show_entries', 'format=duration,bit_rate,format_name',
-    '-show_entries', 'stream=codec_name,codec_type,sample_rate,channels',
-    '-of', 'json', filePath,
-  ], { encoding: 'utf8', windowsHide: true, maxBuffer: 4 * 1024 * 1024 });
-  if (run.error?.code === 'ENOENT' || run.status !== 0) return null;
-  try {
-    const data = JSON.parse(run.stdout);
-    const format = data.format || {};
-    const stream = (data.streams || []).find((item) => item.codec_type === 'audio');
-    const durationSec = Number(format.duration);
-    const bitrateBps = Number(format.bit_rate);
-    if (!Number.isFinite(durationSec) || durationSec <= 0) return null;
-    return {
-      durationSec,
-      bitrateBps: Number.isFinite(bitrateBps) ? bitrateBps : null,
-      codec: stream?.codec_name || null,
-      sampleRate: stream?.sample_rate ? Number(stream.sample_rate) : null,
-      channels: stream?.channels ?? null,
-      source: 'ffprobe',
-    };
-  } catch {
-    return null;
+function probeWithFfprobe(filePath, options = {}) {
+  const commands = [];
+  if (options.dataDir) {
+    const managed = managedFfmpegPath(options.dataDir, 'ffprobe');
+    if (fs.existsSync(managed)) commands.push(managed);
   }
+  commands.push('ffprobe');
+  for (const command of commands) {
+    const run = spawnSync(command, [
+      '-v', 'error',
+      '-show_entries', 'format=duration,bit_rate,format_name',
+      '-show_entries', 'stream=codec_name,codec_type,sample_rate,channels',
+      '-of', 'json', filePath,
+    ], { encoding: 'utf8', windowsHide: true, maxBuffer: 4 * 1024 * 1024 });
+    if (run.error?.code === 'ENOENT' || run.status !== 0) continue;
+    try {
+      const data = JSON.parse(run.stdout);
+      const format = data.format || {};
+      const stream = (data.streams || []).find((item) => item.codec_type === 'audio');
+      const durationSec = Number(format.duration);
+      const bitrateBps = Number(format.bit_rate);
+      if (!Number.isFinite(durationSec) || durationSec <= 0) continue;
+      return {
+        durationSec,
+        bitrateBps: Number.isFinite(bitrateBps) ? bitrateBps : null,
+        codec: stream?.codec_name || null,
+        sampleRate: stream?.sample_rate ? Number(stream.sample_rate) : null,
+        channels: stream?.channels ?? null,
+        source: 'ffprobe',
+      };
+    } catch {
+      continue;
+    }
+  }
+  return null;
 }
 
 function probeWav(filePath) {
@@ -306,14 +316,14 @@ function probeMp3(filePath) {
   }
 }
 
-export function probeAudio(filePath, reportedDurationSec) {
+export function probeAudio(filePath, reportedDurationSec, options = {}) {
   const stat = fs.statSync(filePath);
   const ext = path.extname(filePath).toLowerCase();
   if (ext === '.wav') {
     const wav = probeWav(filePath);
     if (wav) return { ...wav, sizeBytes: stat.size };
   }
-  const ff = probeWithFfprobe(filePath);
+  const ff = probeWithFfprobe(filePath, options);
   if (ff) return { ...ff, sizeBytes: stat.size };
   let info = ext === '.wav' ? probeWav(filePath) : ext === '.m4a' ? probeM4a(filePath) : ext === '.mp3' ? probeMp3(filePath) : null;
   const reported = Number(reportedDurationSec);

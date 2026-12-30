@@ -26,6 +26,8 @@ If the user specifies another data directory, pass `--data-dir <dir>` to every c
    - Run `node <root>/bin/podcast-publisher.mjs doctor --data-dir <dir>`.
    - Missing Chrome/Edge blocks browser steps. Missing `ffprobe` is acceptable because the built-in media parser handles MP3, M4A, and WAV.
    - Missing `ffmpeg` blocks the video-generation step (720p default, 1080p optional); audio-only work can continue, but Bilibili and YouTube require `video.mp4`.
+   - On Windows, starting the web workbench (`server.mjs`) auto-installs a portable FFmpeg into `<data-dir>/tools/ffmpeg` when none is found, about 50MB+ (up to roughly 200MB when falling back to official archives), with no admin rights and no system PATH changes. `doctor` checks this managed copy first. An agent can also trigger it with `POST /api/tools/ffmpeg/install` on the running local server and poll `GET /api/bootstrap` for `ffmpegInstall.status` (`downloading` / `extracting` / `verifying` / `completed` / `failed`).
+   - If auto-install fails (offline or restricted network) or the OS is not Windows, ask the user to install FFmpeg manually (`winget install Gyan.FFmpeg` on Windows, `brew install ffmpeg` on macOS, system package manager on Linux), then re-run `doctor` or click “重新检测 FFmpeg”. Set `PODCAST_PUBLISHER_FFMPEG_URL` to use a custom archive mirror (zip or tgz), or `PODCAST_PUBLISHER_NO_AUTO_INSTALL=1` to disable startup auto-install.
 
 2. **Create or inspect an episode**
    - Create a new numeric or text episode id with:

@@ -44,6 +44,8 @@ test('local web API creates, validates, and exports an episode', async () => {
     assert.equal(bootstrap.show.name, '我的播客');
     assert.equal(typeof bootstrap.platform.hasFfmpeg, 'boolean');
     assert.equal(typeof bootstrap.mediaTools.ffmpeg.available, 'boolean');
+    assert.equal(typeof bootstrap.ffmpegInstall.status, 'string');
+    assert.equal(typeof bootstrap.ffmpegInstall.supported, 'boolean');
     assert.equal(bootstrap.platforms.bilibili.kind, 'video');
     assert.equal(bootstrap.platforms.youtube.kind, 'video');
     assert.equal(bootstrap.platforms.youtube.authType, 'oauth');
@@ -92,6 +94,7 @@ test('local web API creates, validates, and exports an episode', async () => {
     assert.equal(response.status, 200);
     const videoState = await response.json();
     assert.equal(videoState.video.exists, false);
+    assert.equal(typeof videoState.ffmpegInstall.status, 'string');
     assert.equal(videoState.profile.width, 1280);
     assert.equal(videoState.profile.height, 720);
     assert.equal(videoState.defaultResolution, '720p');
@@ -157,6 +160,10 @@ test('local web API creates, validates, and exports an episode', async () => {
     assert.ok(!bytes.includes(Buffer.from(token)));
     assert.ok(!bytes.includes(Buffer.from(secretMarker)));
     assert.ok(!bytes.includes(Buffer.from(tokenMarker)));
+
+    response = await fetch(base + '/api/bootstrap?refresh=1', { headers });
+    assert.equal(response.status, 200);
+    assert.equal(typeof (await response.json()).ffmpegInstall.status, 'string');
   } finally {
     await app.close();
     fs.rmSync(dataDir, { recursive: true, force: true });

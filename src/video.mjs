@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { spawn, spawnSync } from 'node:child_process';
+import { managedFfmpegPath } from './ffmpeg-install.mjs';
 
 const VIDEO_COMMON = Object.freeze({
   fps: 30,
@@ -72,10 +73,26 @@ function detectTool(command) {
   return { available: true, command, version };
 }
 
-export function detectMediaTools() {
+export function detectMediaTools(options = {}) {
+  const dataDir = options?.dataDir || null;
+  const detect = typeof options?.detectTool === 'function' ? options.detectTool : detectTool;
+  if (dataDir) {
+    const managedFfmpeg = managedFfmpegPath(dataDir, 'ffmpeg');
+    if (fs.existsSync(managedFfmpeg)) {
+      const ffmpeg = detect(managedFfmpeg);
+      if (ffmpeg.available) {
+        ffmpeg.source = 'managed';
+        const managedFfprobe = managedFfmpegPath(dataDir, 'ffprobe');
+        let ffprobe = fs.existsSync(managedFfprobe) ? detect(managedFfprobe) : { available: false, command: managedFfprobe, version: '' };
+        if (ffprobe.available) ffprobe.source = 'managed';
+        else ffprobe = { ...detect('ffprobe'), source: 'system' };
+        return { ffmpeg, ffprobe };
+      }
+    }
+  }
   return {
-    ffmpeg: detectTool('ffmpeg'),
-    ffprobe: detectTool('ffprobe'),
+    ffmpeg: { ...detect('ffmpeg'), source: 'system' },
+    ffprobe: { ...detect('ffprobe'), source: 'system' },
   };
 }
 
@@ -312,8 +329,8 @@ export function probeVideo(filePath, fallback = {}, providedTools = null) {
   const totalBitrateBps = numberOrNull(format.bit_rate)
     ?? (durationSec > 0 ? Math.round((stat.size * 8) / durationSec) : null);
   return {
-    width: numberOrNull(video.width) ?? VIDEO_PROFILE.width,
-    height: numberOrNull(video.height) ?? VIDEO_PROFILE.height,
+    width: numberOrNull(video.width) ?? numberOrNull(fallback.width) ?? VIDEO_PROFILE.width,
+    height: numberOrNull(video.height) ?? numberOrNull(fallback.height) ?? VIDEO_PROFILE.height,
     fps: parseFrameRate(video.avg_frame_rate) ?? parseFrameRate(video.r_frame_rate) ?? VIDEO_PROFILE.fps,
     videoCodec: video.codec_name || VIDEO_PROFILE.videoCodec,
     audioCodec: audio.codec_name || VIDEO_PROFILE.audioCodec,

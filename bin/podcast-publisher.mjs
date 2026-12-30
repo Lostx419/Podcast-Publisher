@@ -57,7 +57,7 @@ try {
   if (args.command === 'doctor') {
     const show = loadShow(args.dataDir);
     const browser = findBrowserExecutable();
-    const mediaTools = detectMediaTools();
+    const mediaTools = detectMediaTools({ dataDir: args.dataDir });
     const result = {
       version: cliVersion(),
       dataDir: args.dataDir,
@@ -133,7 +133,7 @@ try {
     const result = buildSupportBundle(args.dataDir, {
       episodeId: args.id || null,
       includeScreenshots: args.includeScreenshots,
-      mediaTools: detectMediaTools(),
+      mediaTools: detectMediaTools({ dataDir: args.dataDir }),
     });
     console.log(result.path);
     process.exit(0);

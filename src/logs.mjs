@@ -94,6 +94,7 @@ export function buildSupportBundle(dataDir, options = {}) {
     timezone: Intl.DateTimeFormat().resolvedOptions().timeZone,
     browser: options.browser || null,
     mediaTools: options.mediaTools || null,
+    ffmpegInstall: options.ffmpegInstall || null,
   });
 
   if (options.episodeId) {

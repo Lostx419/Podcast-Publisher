@@ -21,6 +21,7 @@ import { ADAPTERS, PLATFORM_META } from './adapters/index.mjs';
 import { JobManager } from './jobs.mjs';
 import { DEFAULT_VIDEO_RESOLUTION, VIDEO_PROFILES, VIDEO_PROFILE, buildVideoSourceRecord, detectMediaTools, getVideoState, normalizeVideoResolution, probeVideo, renderVideo, videoProfileFor } from './video.mjs';
 import { escapeHtml } from './adapters/common.mjs';
+import { installFfmpegPortable, isFfmpegAutoInstallSupported } from './ffmpeg-install.mjs';
 import {
   YOUTUBE_OAUTH_CALLBACK_PATH, clearYoutubeToken, createPkcePair, createYoutubeAuthorizationUrl,
   exchangeYoutubeCode, getYoutubeAuthStatus,
@@ -300,14 +301,97 @@ export function createPublisherApp(options = {}) {
   const videoTasks = new Map();
   let mediaTools = null;
   let actualPort = options.port ?? 4173;
+  const ffmpegInstallInitial = {
+    status: 'idle', percent: null, receivedBytes: 0, totalBytes: null,
+    sourceUrl: null, version: null, error: null, code: null,
+    startedAt: null, finishedAt: null,
+  };
+  let ffmpegInstall = { ...ffmpegInstallInitial };
+  let ffmpegInstallPromise = null;
 
   function getMediaTools(refresh = false) {
-    if (refresh || !mediaTools) mediaTools = detectMediaTools();
+    if (refresh || !mediaTools) mediaTools = detectMediaTools({ dataDir });
     return mediaTools;
   }
 
   function refreshMediaTools() {
-    return getMediaTools(true);
+    mediaTools = detectMediaTools({ dataDir });
+    if (mediaTools.ffmpeg.available && ffmpegInstall.status !== 'completed') {
+      ffmpegInstall = { ...ffmpegInstall, status: 'completed', percent: 100, error: null, code: null, finishedAt: ffmpegInstall.finishedAt || new Date().toISOString() };
+    }
+    return mediaTools;
+  }
+
+  function publicFfmpegInstall() {
+    return { ...ffmpegInstall, supported: isFfmpegAutoInstallSupported() };
+  }
+
+  function ffmpegInstallActive() {
+    return ['downloading', 'extracting', 'verifying'].includes(ffmpegInstall.status);
+  }
+
+  function startFfmpegInstall(reason = 'manual') {
+    if (ffmpegInstallPromise) return publicFfmpegInstall();
+    ffmpegInstall = { ...ffmpegInstallInitial, status: 'downloading', percent: 0, startedAt: new Date().toISOString() };
+    logEvent(dataDir, { level: 'info', scope: 'ffmpeg', message: 'FFmpeg auto install started', reason });
+    ffmpegInstallPromise = installFfmpegPortable({
+      dataDir,
+      onProgress: (progress) => {
+        if (!ffmpegInstallActive()) return;
+        const nextStatus = ['downloading', 'extracting', 'verifying'].includes(progress.phase) ? progress.phase : ffmpegInstall.status;
+        ffmpegInstall = {
+          ...ffmpegInstall,
+          status: nextStatus,
+          percent: progress.percent == null ? ffmpegInstall.percent : Math.round(Number(progress.percent) * 10) / 10,
+          receivedBytes: progress.receivedBytes ?? ffmpegInstall.receivedBytes,
+          totalBytes: progress.totalBytes ?? ffmpegInstall.totalBytes,
+          sourceUrl: progress.sourceUrl || ffmpegInstall.sourceUrl,
+        };
+      },
+    }).then((info) => {
+      ffmpegInstall = {
+        ...ffmpegInstall,
+        status: 'completed',
+        percent: 100,
+        sourceUrl: info.sourceUrl || ffmpegInstall.sourceUrl,
+        version: info.version || null,
+        error: null,
+        code: null,
+        finishedAt: new Date().toISOString(),
+      };
+      mediaTools = null;
+      logEvent(dataDir, { level: 'info', scope: 'ffmpeg', message: 'FFmpeg auto install completed', version: info.version || null, sourceUrl: info.sourceUrl || null });
+      return publicFfmpegInstall();
+    }).catch((err) => {
+      ffmpegInstall = {
+        ...ffmpegInstall,
+        status: 'failed',
+        error: err.message || '自动安装 FFmpeg 失败。',
+        code: err.code || 'FFMPEG_INSTALL_FAILED',
+        finishedAt: new Date().toISOString(),
+      };
+      logEvent(dataDir, { level: 'error', scope: 'ffmpeg', message: err.message || 'FFmpeg auto install failed', code: ffmpegInstall.code, details: err.details || null });
+      return publicFfmpegInstall();
+    }).finally(() => {
+      ffmpegInstallPromise = null;
+    });
+    return publicFfmpegInstall();
+  }
+
+  function maybeAutoInstallFfmpeg() {
+    if (options.autoInstallFfmpeg !== true) return;
+    if (process.env.PODCAST_PUBLISHER_NO_AUTO_INSTALL === '1') return;
+    const tools = getMediaTools(true);
+    if (tools.ffmpeg.available) {
+      ffmpegInstall = { ...ffmpegInstall, status: 'completed' };
+      return;
+    }
+    if (!isFfmpegAutoInstallSupported()) {
+      ffmpegInstall = { ...ffmpegInstall, status: 'unsupported' };
+      return;
+    }
+    console.log('未检测到 FFmpeg，正在后台自动安装视频组件（约 50MB 起）…');
+    startFfmpegInstall('startup');
   }
 
   function updateVideoTask(episodeId, patch) {
@@ -370,7 +454,7 @@ export function createPublisherApp(options = {}) {
           },
         });
         updateVideoTask(episodeId, { phase: 'probing', percent: 100, etaSec: 0 });
-        const actual = probeVideo(result.outputPath, { durationSec }, tools);
+        const actual = probeVideo(result.outputPath, { durationSec, width: videoProfile.width, height: videoProfile.height }, tools);
         const metadata = {
           version: 1,
           generatedAt: new Date().toISOString(),
@@ -494,7 +578,7 @@ export function createPublisherApp(options = {}) {
       if (req.method === 'GET' && pathname === '/api/bootstrap') {
         const show = loadShow(dataDir);
         const browserStatus = await browser.status();
-        const tools = getMediaTools();
+        const tools = url.searchParams.get('refresh') === '1' ? refreshMediaTools() : getMediaTools();
         const youtubeAuth = await getYoutubeAuthStatus({ dataDir, show, fetchImpl: youtubeFetch, refresh: false });
         return json(res, 200, {
           version: cliVersion(),
@@ -508,6 +592,7 @@ export function createPublisherApp(options = {}) {
             timezone: Intl.DateTimeFormat().resolvedOptions().timeZone,
           },
           mediaTools: tools,
+          ffmpegInstall: publicFfmpegInstall(),
           show,
           episodes: listEpisodes(dataDir),
           platforms: PLATFORM_META,
@@ -516,6 +601,24 @@ export function createPublisherApp(options = {}) {
           jobs: jobs.list().slice(0, 10),
           recentEvents: readRecentEvents(dataDir, { limit: 100 }),
         });
+      }
+
+      if (req.method === 'POST' && pathname === '/api/tools/ffmpeg/install') {
+        const tools = getMediaTools();
+        if (tools.ffmpeg.available) {
+          ffmpegInstall = { ...ffmpegInstall, status: 'completed', percent: 100, error: null, code: null, finishedAt: ffmpegInstall.finishedAt || new Date().toISOString() };
+          return json(res, 200, { install: publicFfmpegInstall(), mediaTools: tools });
+        }
+        if (!isFfmpegAutoInstallSupported()) {
+          return json(res, 400, {
+            error: '当前系统不支持自动安装 FFmpeg，请手动安装后点击“重新检测”。',
+            code: 'FFMPEG_AUTO_INSTALL_UNSUPPORTED',
+            install: publicFfmpegInstall(),
+            mediaTools: tools,
+          });
+        }
+        if (!ffmpegInstallPromise) startFfmpegInstall('manual');
+        return json(res, 202, { install: publicFfmpegInstall(), mediaTools: tools });
       }
 
       if (pathname === '/api/show' && req.method === 'POST') {
@@ -602,6 +705,7 @@ export function createPublisherApp(options = {}) {
           includeScreenshots: Boolean(body.includeScreenshots),
           browser: await browser.status(),
           mediaTools: getMediaTools(),
+          ffmpegInstall: publicFfmpegInstall(),
         });
         return json(res, 200, { ...bundle, downloadPath: `/api/support-download?file=${encodeURIComponent(bundle.filename)}` });
       }
@@ -671,6 +775,7 @@ export function createPublisherApp(options = {}) {
             video: getVideoState(episode),
             task: publicVideoTask(videoTasks.get(id)),
             mediaTools: tools,
+            ffmpegInstall: publicFfmpegInstall(),
             profile: VIDEO_PROFILE,
             profiles: VIDEO_PROFILES,
             defaultResolution: DEFAULT_VIDEO_RESOLUTION,
@@ -698,10 +803,14 @@ export function createPublisherApp(options = {}) {
           }
           const tools = refreshMediaTools();
           if (!tools.ffmpeg.available) {
-            return json(res, 503, {
-              error: '未检测到 FFmpeg。请先安装 FFmpeg，再点击“重新检测”。',
-              code: 'FFMPEG_NOT_FOUND',
+            const installing = ffmpegInstallActive();
+            return json(res, installing ? 409 : 503, {
+              error: installing
+                ? '视频组件（FFmpeg）正在自动安装，请稍候再试。'
+                : '未检测到 FFmpeg。请先安装 FFmpeg，再点击“重新检测”。',
+              code: installing ? 'FFMPEG_INSTALLING' : 'FFMPEG_NOT_FOUND',
               mediaTools: tools,
+              install: publicFfmpegInstall(),
             });
           }
           const audioPath = resolveEpisodeFile(episode, episode.meta.audio);
@@ -733,6 +842,8 @@ export function createPublisherApp(options = {}) {
           const result = publicEpisode(dataDir, id);
           result.lastJobs = jobs.list(id).slice(0, 8);
           result.videoTask = publicVideoTask(videoTasks.get(id));
+          result.mediaTools = getMediaTools();
+          result.ffmpegInstall = publicFfmpegInstall();
           return json(res, 200, { episode: result });
         }
 
@@ -765,7 +876,7 @@ export function createPublisherApp(options = {}) {
           const size = await saveRawUpload(req, destination, maxBytes);
           if (size <= 0) return json(res, 400, { error: '音频文件为空。' });
           const reportedDuration = Number(url.searchParams.get('duration'));
-          const info = probeAudio(destination, Number.isFinite(reportedDuration) && reportedDuration > 0 ? reportedDuration : null);
+          const info = probeAudio(destination, Number.isFinite(reportedDuration) && reportedDuration > 0 ? reportedDuration : null, { dataDir });
           episode = setEpisodeAudio(dataDir, id, fileName, {
             name: original,
             sizeBytes: size,
@@ -861,6 +972,7 @@ export function createPublisherApp(options = {}) {
 
   server.requestTimeout = 0;
   server.headersTimeout = 60_000;
+  maybeAutoInstallFfmpeg();
   return {
     server,
     token,

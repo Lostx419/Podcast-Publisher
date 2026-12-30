@@ -134,6 +134,25 @@ test('video freshness compares source fingerprints without rehashing full media'
   }
 });
 
+test('probeVideo keeps the requested resolution when ffprobe is unavailable', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'pp-video-fallback-'));
+  try {
+    const videoPath = path.join(dir, 'video.mp4');
+    fs.writeFileSync(videoPath, Buffer.from('fake-video'));
+    const tools = {
+      ffmpeg: { available: false, command: 'ffmpeg', version: '' },
+      ffprobe: { available: false, command: 'ffprobe', version: '' },
+    };
+    const info = probeVideo(videoPath, { durationSec: 1, width: 1920, height: 1080 }, tools);
+    assert.equal(info.width, 1920);
+    assert.equal(info.height, 1080);
+    assert.equal(info.durationSec, 1);
+    assert.equal(info.probeSource, 'fallback');
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 const mediaTools = detectMediaTools();
 test('real FFmpeg render creates a 1280x720 H.264/AAC MP4', { skip: !mediaTools.ffmpeg.available }, async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'pp-video-render-'));

@@ -121,7 +121,7 @@ export function validateEpisode(dataDir, id, options = {}) {
         if (Number.isFinite(max) && stat.size > max) add('error', 'AUDIO_TOO_LARGE', `${platform} 音频上限为 ${humanBytes(max)}，当前 ${humanBytes(stat.size)}。`, `${platform}.audio`);
       }
       const reported = episode.media?.audio?.reported_duration_sec;
-      const probe = probeAudio(audioPath, reported);
+      const probe = probeAudio(audioPath, reported, { dataDir });
       if (probe.unavailable) add('warning', 'AUDIO_PROBE_UNAVAILABLE', '无法读取音频时长和码率，建议安装 ffprobe 或使用 MP3/M4A/WAV。', 'audio');
       else {
         durationSec = probe.durationSec;

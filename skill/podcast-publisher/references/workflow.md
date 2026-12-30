@@ -36,6 +36,10 @@ The dedicated browser profile is stored under `<data-dir>/browser-profile`. The 
 
 YouTube does not use the dedicated browser login. Configure `platforms.youtube.client_id`, optional `client_secret`, and `playlist_id` in `show.json` or the settings page, then click “授权 YouTube”. The OAuth callback is `http://127.0.0.1:<port>/api/youtube/oauth/callback`; register the exact URI in Google Cloud. The access/refresh token is stored only in `<data-dir>/credentials/youtube-token.json`.
 
+## Video tooling
+
+Windows web workbench startup checks for FFmpeg and, when missing, downloads a portable build into `<data-dir>/tools/ffmpeg` (about 50MB via the fast mirror, up to roughly 200MB when falling back to official archives; no admin rights; no PATH changes). The CLI `doctor` checks that managed location before system PATH. `POST /api/tools/ffmpeg/install` starts or reports the installation, and `GET /api/bootstrap` exposes `ffmpegInstall`. Set `PODCAST_PUBLISHER_NO_AUTO_INSTALL=1` to disable startup auto-install, or `PODCAST_PUBLISHER_FFMPEG_URL` to prioritize a custom zip/tgz mirror.
+
 ## Failure bundle
 
 The bundle contains sanitized logs and metadata, not credentials or browser profile files. Optional screenshots may contain page content; only include them when the user agrees.
