@@ -34,7 +34,7 @@ if (!address) {
 }
 
 console.log('');
-console.log('Podcast Publisher 已启动');
+console.log('走神大师播客上传工具 已启动');
 console.log(`网页：${address.url}`);
 console.log(`数据目录：${dataDir}`);
 console.log('关闭此窗口会停止网页服务；专用浏览器中的登录状态会保留。');
